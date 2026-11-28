@@ -740,12 +740,16 @@ function fillSheet08(wb, { rows, ctx }) {
     const rowIdx = 2 + i;
     const r = recs[i];
     const pay = (r.unit_count ?? 1) * (ctx.periodTypePays.get(r.period_type) ?? 0);
-    // 学生姓名：来自 applications.form_data.student_name（一对二为两个名字空格分隔）
+    // 学生姓名：优先 applications.form_data.students（数组，一对二/一对多准确），兼容旧 student_name 字符串
     let studentName = '';
     if (r.form_data) {
       try {
         const fd = typeof r.form_data === 'string' ? JSON.parse(r.form_data) : r.form_data;
-        studentName = String(fd.student_name || '').trim();
+        if (Array.isArray(fd.students) && fd.students.length) {
+          studentName = fd.students.map((s) => String(s).trim()).filter(Boolean).join('、');
+        } else {
+          studentName = String(fd.student_name || '').trim();
+        }
       } catch { /* 解析失败留空 */ }
     }
     ws.getCell(rowIdx, 1).value = r.teacher_name; // A 授课教师

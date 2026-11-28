@@ -2286,6 +2286,15 @@ a.kpi-link:hover .kpi-card { box-shadow: var(--shadow-lg); transform: translateY
 .sig-pad-row button { flex-shrink: 0; }
 .sig-pad-hint { font-size: 12.5px; color: var(--muted, #888); margin-top: 6px; }
 
+/* ============ 学生姓名输入（一对一/一对二/一对多） ============ */
+.student-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.student-list { display: flex; flex-direction: column; gap: 8px; }
+.student-row { display: flex; align-items: center; gap: 8px; }
+.student-row input { flex: 1; min-width: 0; }
+.student-row .mapply-chip { flex-shrink: 0; padding: 8px 14px; font-size: 16px; line-height: 1; }
+.student-row .mapply-chip:disabled { opacity: 0.4; }
+.student-list > .mapply-chip { align-self: flex-start; }
+
 /* ============ 审核列表：操作菜单收敛 + 按月折叠 ============ */
 .row-actions { position: relative; }
 .row-actions-menu {

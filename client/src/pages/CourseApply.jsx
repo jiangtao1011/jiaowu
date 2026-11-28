@@ -26,7 +26,6 @@ export default function CourseApply() {
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   });
   // 通用
-  const [studentName, setStudentName] = useState(''); // 一对一：学生姓名
   const [values, setValues] = useState({});            // 固定折算：自定义字段值（form_schema 驱动）
   // 心理课（正课折算）
   const [classId, setClassId] = useState('');
@@ -36,6 +35,7 @@ export default function CourseApply() {
   // 一对一（按次计酬）
   const [startTime, setStartTime] = useState('');     // 开始时间（HH:MM）
   const [endTime, setEndTime] = useState('');         // 结束时间（HH:MM）
+  const [studentNames, setStudentNames] = useState(['']); // 学生姓名列表（一对一=1 个，一对二=2 个，一对多=可增删）
   const [files, setFiles] = useState([]);              // 辅导资料附件
   const signatureRef = useRef(null);                   // 手写签名画板 ref
   // 固定折算（监考/竞赛等）
@@ -87,10 +87,18 @@ export default function CourseApply() {
   }, [course]);
 
   const isPsych = course?.pay_mode === '正课折算';      // 心理课
-  const isOneToOne = course?.pay_mode === '按次计酬';    // 一对一
+  const isOneToOne = course?.pay_mode === '按次计酬';    // 一对一/一对二/一对多
   const isCompetition = course?.pay_mode === '固定折算' || course?.pay_mode === '折算'; // 固定折算（监考/竞赛等）
   const chargeable = !!course?.chargeable;               // 本课程是否支持收费（竞赛课）
   const schema = course?.form_schema || [];
+
+  // 学生输入槽位数：一对一=1，一对二=2，一对多=可增删（初始 3）
+  const studentSlots = course?.period_type === '一对二' ? 2 : course?.period_type === '一对多' ? null : 1;
+  const setStudent = (i, v) => setStudentNames((list) => list.map((x, idx) => (idx === i ? v : x)));
+  const addStudent = () => setStudentNames((list) => [...list, '']);
+  const removeStudent = (i) => setStudentNames((list) => (list.length > 1 ? list.filter((_, idx) => idx !== i) : list));
+  // 清理过的学生名单（去掉空白）
+  const cleanedStudents = () => studentNames.map((s) => s.trim()).filter(Boolean);
 
   const setVal = (key, v) => setValues((prev) => ({ ...prev, [key]: v }));
 
@@ -125,9 +133,11 @@ export default function CourseApply() {
       if (!startTime || !endTime) return toast.error('请填写辅导开始时间与结束时间');
       const durMin = minutesBetween(startTime, endTime);
       if (durMin == null) return toast.error('结束时间须晚于开始时间');
-      if (!studentName.trim()) return toast.error('请填写学生姓名');
+      const names = cleanedStudents();
+      if (!names.length) return toast.error('请填写学生姓名');
+      if (studentSlots === 2 && names.length !== 2) return toast.error('一对二需填写 2 位学生姓名');
       if (signatureRef.current?.isEmpty()) return toast.error('请让学生/家长签名');
-      fd.append('form_data', JSON.stringify({ start_time: startTime, end_time: endTime, student_name: studentName.trim() }));
+      fd.append('form_data', JSON.stringify({ start_time: startTime, end_time: endTime, student_name: names.join(' '), students: names }));
       for (const f of files) fd.append('attachments', f);
       // 签名转 PNG blob，作为附件提交（复用现有附件链路）
       const sigBlob = await new Promise((resolve, reject) => {
@@ -159,7 +169,7 @@ export default function CourseApply() {
     try {
       await api.post(`/applications/tasks/${course.id}/apply`, fd);
       toast.success('申报已提交，待教务主任审核');
-      setStudentName(''); setValues({}); setClassId(''); setPeriodNo(''); setSubject(''); setStartTime(''); setEndTime(''); setFiles([]); setPeriodCount(1); setCharging(false); setStudents('');
+      setStudentNames(['']); setValues({}); setClassId(''); setPeriodNo(''); setSubject(''); setStartTime(''); setEndTime(''); setFiles([]); setPeriodCount(1); setCharging(false); setStudents('');
       signatureRef.current?.clear();
       loadMyRecords();
     } catch (e) { toast.error(errMsg(e)); }
@@ -251,7 +261,29 @@ export default function CourseApply() {
               </p>
               <div className="mapply-field">
                 <label>辅导学生姓名 *</label>
-                <input value={studentName} onChange={(e) => setStudentName(e.target.value)} placeholder="如 张三" />
+                {studentSlots === 2 ? (
+                  <div className="student-grid">
+                    <div>
+                      <input value={studentNames[0] || ''} onChange={(e) => setStudent(0, e.target.value)} placeholder="学生一姓名" />
+                    </div>
+                    <div>
+                      <input value={studentNames[1] || ''} onChange={(e) => setStudent(1, e.target.value)} placeholder="学生二姓名" />
+                    </div>
+                  </div>
+                ) : studentSlots === null ? (
+                  <div className="student-list">
+                    {studentNames.map((s, i) => (
+                      <div key={i} className="student-row">
+                        <input value={s} onChange={(e) => setStudent(i, e.target.value)} placeholder={`学生 ${i + 1} 姓名`} />
+                        <button type="button" className="mapply-chip" onClick={() => removeStudent(i)} disabled={studentNames.length <= 1}>−</button>
+                      </div>
+                    ))}
+                    <button type="button" className="mapply-chip" onClick={addStudent}>+ 添加学生</button>
+                  </div>
+                ) : (
+                  <input value={studentNames[0] || ''} onChange={(e) => setStudent(0, e.target.value)} placeholder="如 张三" />
+                )}
+                <p className="mapply-form-hint" style={{ marginBottom: 0 }}>{studentSlots === 2 ? '一对二请分别填写两位学生姓名' : studentSlots === null ? '一对多请逐位填写，可增删' : ''}</p>
               </div>
               <div className="mapply-field">
                 <label>学生/家长签名 *</label>
