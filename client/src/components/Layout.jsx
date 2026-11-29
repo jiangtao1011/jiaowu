@@ -55,6 +55,14 @@ export default function Layout({ user, onLogout }) {
   const showApplications = isAdmin || isGradeLeader;
   const [scanQr, setScanQr] = useState(null);
   const [scanUrl, setScanUrl] = useState('');
+  const [theme, setTheme] = useState(() => localStorage.getItem('edu_theme') || 'mo');
+
+  // 主题初始化 + 切换（data-theme 挂 documentElement，纯前端）
+  useEffect(() => {
+    if (theme === 'findeck') document.documentElement.setAttribute('data-theme', 'findeck');
+    else document.documentElement.removeAttribute('data-theme');
+    localStorage.setItem('edu_theme', theme);
+  }, [theme]);
 
   // 生成扫码登录二维码：当前登录用户生成一次性 code，手机扫码直达登录
   const openScan = async () => {
@@ -91,12 +99,23 @@ export default function Layout({ user, onLogout }) {
             </React.Fragment>
           ))}
         </nav>
+        <div className="theme-switch">
+          <span className="theme-switch-label">主题</span>
+          <div className="theme-seg">
+            <button className={`theme-seg-btn ${theme === 'mo' ? 'on' : ''}`} onClick={() => setTheme('mo')}>
+              <span className="theme-dot" style={{ background: '#167d6f' }} />墨绿
+            </button>
+            <button className={`theme-seg-btn ${theme === 'findeck' ? 'on' : ''}`} onClick={() => setTheme('findeck')}>
+              <span className="theme-dot" style={{ background: '#499933' }} />清新绿
+            </button>
+          </div>
+        </div>
         <div className="user-box">
           <div className="who">
             <span className="avatar">{initial}</span>
             <span>{user?.name} · {ROLE_LABELS[user?.role] || user?.role}</span>
           </div>
-          <button className="logout" onClick={openScan}>扫码登录</button>
+          <button className="logout" onClick={openScan}>扫码</button>
           <button className="logout" onClick={onLogout}>退出</button>
         </div>
       </aside>

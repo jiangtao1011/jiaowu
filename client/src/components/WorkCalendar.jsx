@@ -138,7 +138,7 @@ export default function WorkCalendar() {
                   <span
                     key={it.id}
                     className={`cal-chip${it.done ? ' done' : ''}`}
-                    style={{ background: it.done ? '#e9edf2' : CAT_COLORS[it.category] || CAT_COLORS.其它 }}
+                    style={{ background: it.done ? 'var(--bg)' : CAT_COLORS[it.category] || CAT_COLORS.其它 }}
                   >
                     {it.remind ? '🔔' : ''}{it.title}
                   </span>

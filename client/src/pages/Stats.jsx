@@ -593,7 +593,7 @@ export default function Stats() {
               </div>
             </div>
             {checkResult && (
-              <div className="check-result" style={{ borderTop: '1px solid #eee', paddingTop: 12, marginTop: 4 }}>
+              <div className="check-result" style={{ borderTop: '1px solid var(--border)', paddingTop: 12, marginTop: 4 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                   <span className={`badge ${checkResult.balanced ? '' : 'danger'}`}>
                     {checkResult.balanced ? '✓ 金额勾稽一致' : '✗ 金额勾稽不一致'}
