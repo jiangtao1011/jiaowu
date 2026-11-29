@@ -18,6 +18,8 @@ export default function Teachers() {
   const [showImport, setShowImport] = useState(false);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null); // { token, rows, summary }
+  // 教师列表按学科折叠：已展开的学科集合
+  const [expandedSubjects, setExpandedSubjects] = useState(() => new Set());
 
   const load = async () => {
     try { setRows((await api.get('/teachers')).data.data); } catch (e) { setError(errMsg(e)); }
@@ -104,6 +106,10 @@ export default function Teachers() {
     return true;
   });
 
+  const toggleSubject = (s) => setExpandedSubjects((p) => { const n = new Set(p); n.has(s) ? n.delete(s) : n.add(s); return n; });
+  // 教师年级：从所带班级推导（去重）
+  const teacherGrades = (t) => [...new Set((t.classes || []).map((c) => c.grade).filter(Boolean))].join('/');
+
   return (
     <div>
       <div className="page-head">
@@ -133,42 +139,64 @@ export default function Teachers() {
 
         <div className="table-wrap">
           <table>
-            <thead><tr><th>姓名</th><th>学科</th><th>电话</th><th>课酬标准</th><th>所带班级</th><th>状态</th><th style={{ width: 150 }}>操作</th></tr></thead>
+            <thead><tr><th>姓名</th><th>学科</th><th>年级</th><th>电话</th><th>课酬标准</th><th>所带班级</th><th>状态</th><th style={{ width: 150 }}>操作</th></tr></thead>
             <tbody>
-              {filtered.map((t) => (
-                <tr key={t.id}>
-                  <td className="strong">{t.name}</td>
-                  <td>{t.subject || '-'}</td>
-                  <td>{t.phone || '-'}</td>
-                  <td>
-                    {Object.entries(parsePay(t.pay_standard)).map(([k, v]) => (
-                      <span key={k} className="badge" style={{ marginRight: 4 }}>{k}:{v}</span>
-                    ))}
-                    {Object.keys(parsePay(t.pay_standard)).length === 0 && '-'}
-                  </td>
-                  <td>
-                    {t.classes?.length
-                      ? t.classes.map((c) => (
-                          <span key={c.id} className="badge" style={{ marginRight: 4 }}>
-                            {c.class_name}<span className="muted">·{c.class_type}</span>
-                          </span>
-                        ))
-                      : '-'}
-                  </td>
-                  <td><span className={`badge ${t.active ? 'ok' : 'danger'}`}>{t.active ? '在职' : '停用'}</span></td>
-                  <td>
-                    <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
-                      <button className="btn sm" onClick={() => startEdit(t)}>编辑</button>
-                      <button className="btn sm" onClick={() => toggleActive(t)}>{t.active ? '停用' : '启用'}</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {filtered.length === 0 && (
-                <tr><td colSpan={7} className="muted">
-                  {rows.length === 0 ? '暂无教师，请新增或批量导入' : '无匹配结果'}
-                </td></tr>
-              )}
+              {(() => {
+                if (filtered.length === 0) {
+                  return <tr><td colSpan={8} className="muted">{rows.length === 0 ? '暂无教师，请新增或批量导入' : '无匹配结果'}</td></tr>;
+                }
+                // 按学科分组折叠（无学科归「未设学科」）
+                const bySubject = new Map();
+                for (const t of filtered) {
+                  const k = t.subject || '未设学科';
+                  if (!bySubject.has(k)) bySubject.set(k, []);
+                  bySubject.get(k).push(t);
+                }
+                const subjects = [...bySubject.keys()].sort((a, b) => (a === '未设学科' ? 1 : b === '未设学科' ? -1 : a.localeCompare(b, 'zh')));
+                return subjects.flatMap((s) => {
+                  const items = bySubject.get(s);
+                  const open = expandedSubjects.has(s);
+                  return [
+                    <tr key={`s-${s}`} className="app-date-row" onClick={() => toggleSubject(s)}>
+                      <td colSpan={8}>
+                        <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
+                        <strong className="app-date-label">{s}</strong>
+                        <span className="hint" style={{ marginLeft: 8 }}>{items.length} 名</span>
+                      </td>
+                    </tr>,
+                    ...(open ? items.map((t) => (
+                      <tr key={t.id}>
+                        <td className="strong">{t.name}</td>
+                        <td>{t.subject || '-'}</td>
+                        <td>{teacherGrades(t) || '-'}</td>
+                        <td>{t.phone || '-'}</td>
+                        <td>
+                          {Object.entries(parsePay(t.pay_standard)).map(([k, v]) => (
+                            <span key={k} className="badge" style={{ marginRight: 4 }}>{k}:{v}</span>
+                          ))}
+                          {Object.keys(parsePay(t.pay_standard)).length === 0 && '-'}
+                        </td>
+                        <td>
+                          {t.classes?.length
+                            ? t.classes.map((c) => (
+                                <span key={c.id} className="badge" style={{ marginRight: 4 }}>
+                                  {c.class_name}<span className="muted">·{c.class_type}</span>
+                                </span>
+                              ))
+                            : '-'}
+                        </td>
+                        <td><span className={`badge ${t.active ? 'ok' : 'danger'}`}>{t.active ? '在职' : '停用'}</span></td>
+                        <td>
+                          <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                            <button className="btn sm" onClick={() => startEdit(t)}>编辑</button>
+                            <button className="btn sm" onClick={() => toggleActive(t)}>{t.active ? '停用' : '启用'}</button>
+                          </div>
+                        </td>
+                      </tr>
+                    )) : []),
+                  ];
+                });
+              })()}
             </tbody>
           </table>
         </div>

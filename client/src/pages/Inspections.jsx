@@ -63,6 +63,8 @@ export default function Inspections() {
   const [fClass, setFClass] = useState('');
   const [fTeacher, setFTeacher] = useState('');
   const [fCategory, setFCategory] = useState('');
+  // 检查记录按日期折叠：已展开的日期集合
+  const [expandedDates, setExpandedDates] = useState(() => new Set());
 
   // 提交检查状态
   const [typeId, setTypeId] = useState('');
@@ -443,6 +445,9 @@ export default function Inspections() {
 
   const categoryBadge = (name) => (name === '课堂常规' ? 'ok' : name === '教学常规' ? 'info' : 'warn');
 
+  // 折叠某日期分组
+  const toggleDate = (d) => setExpandedDates((s) => { const n = new Set(s); n.has(d) ? n.delete(d) : n.add(d); return n; });
+
   return (
     <div>
       <div className="page-head">
@@ -481,49 +486,100 @@ export default function Inspections() {
             <table>
               <thead><tr><th>检查类型</th><th>大类</th><th>日期</th><th>班级 / 教师 / 课程</th><th>得分</th><th>检查人</th><th style={{ width: 70 }}>操作</th></tr></thead>
               <tbody>
-                {filteredRecords.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.template_name}{r.cycle_label ? <span className="muted"> · {r.cycle_label}</span> : null}</td>
-                    <td><span className={`badge ${categoryBadge(r.category)}`}>{r.category}</span></td>
-                    <td>{r.lesson_date || '-'}</td>
-                    <td>
-                      {[r.class_name, r.teacher_name, r.subject].filter(Boolean).join(' · ') || '-'}
-                      {r.period_no ? <span className="muted">（第{r.period_no}节）</span> : null}
-                    </td>
-                    <td>
-                      {r.score_total != null
-                        ? <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>
-                        : <span className="muted">-</span>}
-                    </td>
-                    <td>{r.checker_name || '-'}</td>
-                    <td><button className="btn sm" onClick={() => openDetail(r.id)}>查看</button></td>
-                  </tr>
-                ))}
-                {filteredRecords.length === 0 && <tr><td colSpan={7} className="muted">暂无检查记录</td></tr>}
+                {(() => {
+                  if (filteredRecords.length === 0) return <tr><td colSpan={7} className="muted">暂无检查记录</td></tr>;
+                  // 按检查日期分组折叠（日期倒序，最新在上）
+                  const dateOf = (r) => (r.lesson_date ? String(r.lesson_date).slice(0, 10) : '未定日期');
+                  const byDate = new Map();
+                  for (const r of filteredRecords) {
+                    const k = dateOf(r);
+                    if (!byDate.has(k)) byDate.set(k, []);
+                    byDate.get(k).push(r);
+                  }
+                  const dates = [...byDate.keys()].sort((a, b) => (a === '未定日期' ? 1 : b === '未定日期' ? -1 : (a < b ? 1 : -1)));
+                  const rows = [];
+                  for (const d of dates) {
+                    const items = byDate.get(d);
+                    const open = expandedDates.has(d);
+                    rows.push(
+                      <tr key={`d-${d}`} className="app-date-row" onClick={() => toggleDate(d)}>
+                        <td colSpan={7}>
+                          <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
+                          <strong className="app-date-label">{d === '未定日期' ? '未定日期' : d}</strong>
+                          <span className="hint" style={{ marginLeft: 8 }}>{items.length} 条</span>
+                        </td>
+                      </tr>
+                    );
+                    if (open) {
+                      for (const r of items) {
+                        rows.push(
+                          <tr key={r.id}>
+                            <td>{r.template_name}{r.cycle_label ? <span className="muted"> · {r.cycle_label}</span> : null}</td>
+                            <td><span className={`badge ${categoryBadge(r.category)}`}>{r.category}</span></td>
+                            <td>{r.lesson_date || '-'}</td>
+                            <td>
+                              {[r.class_name, r.teacher_name, r.subject].filter(Boolean).join(' · ') || '-'}
+                              {r.period_no ? <span className="muted">（第{r.period_no}节）</span> : null}
+                            </td>
+                            <td>
+                              {r.score_total != null
+                                ? <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>
+                                : <span className="muted">-</span>}
+                            </td>
+                            <td>{r.checker_name || '-'}</td>
+                            <td><button className="btn sm" onClick={() => openDetail(r.id)}>查看</button></td>
+                          </tr>
+                        );
+                      }
+                    }
+                  }
+                  return rows;
+                })()}
               </tbody>
             </table>
           </div>
 
           <div className="insp-mobile">
             {filteredRecords.length === 0 && <p className="muted" style={{ textAlign: 'center', padding: '24px 0' }}>暂无检查记录</p>}
-            {filteredRecords.map((r) => (
-              <div key={r.id} className="insp-item" onClick={() => openDetail(r.id)}>
-                <div className="insp-item-top">
-                  <span className="insp-item-title">{r.template_name}{r.cycle_label ? ` · ${r.cycle_label}` : ''}</span>
-                  <span className={`badge ${categoryBadge(r.category)}`}>{r.category}</span>
-                </div>
-                <div className="insp-item-body">
-                  {[r.class_name, r.teacher_name, r.subject].filter(Boolean).join(' · ') || '-'}
-                  {r.period_no ? <span className="muted">（第{r.period_no}节）</span> : null}
-                </div>
-                <div className="insp-item-foot">
-                  <span className="muted">{r.lesson_date || ''} · {r.checker_name || ''}</span>
-                  {r.score_total != null
-                    ? <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>
-                    : <span className="muted">未打分</span>}
-                </div>
-              </div>
-            ))}
+            {(() => {
+              const dateOf = (r) => (r.lesson_date ? String(r.lesson_date).slice(0, 10) : '未定日期');
+              const byDate = new Map();
+              for (const r of filteredRecords) {
+                const k = dateOf(r);
+                if (!byDate.has(k)) byDate.set(k, []);
+                byDate.get(k).push(r);
+              }
+              const dates = [...byDate.keys()].sort((a, b) => (a === '未定日期' ? 1 : b === '未定日期' ? -1 : (a < b ? 1 : -1)));
+              return dates.flatMap((d) => {
+                const items = byDate.get(d);
+                const open = expandedDates.has(d);
+                return [
+                  <div key={`d-${d}`} className="insp-type-fold" onClick={() => toggleDate(d)}>
+                    <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
+                    <strong>{d === '未定日期' ? '未定日期' : d}</strong>
+                    <span className="hint" style={{ marginLeft: 'auto' }}>{items.length} 条</span>
+                  </div>,
+                  ...(open ? items.map((r) => (
+                    <div key={r.id} className="insp-item" onClick={() => openDetail(r.id)}>
+                      <div className="insp-item-top">
+                        <span className="insp-item-title">{r.template_name}{r.cycle_label ? ` · ${r.cycle_label}` : ''}</span>
+                        <span className={`badge ${categoryBadge(r.category)}`}>{r.category}</span>
+                      </div>
+                      <div className="insp-item-body">
+                        {[r.class_name, r.teacher_name, r.subject].filter(Boolean).join(' · ') || '-'}
+                        {r.period_no ? <span className="muted">（第{r.period_no}节）</span> : null}
+                      </div>
+                      <div className="insp-item-foot">
+                        <span className="muted">{r.lesson_date || ''} · {r.checker_name || ''}</span>
+                        {r.score_total != null
+                          ? <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>
+                          : <span className="muted">未打分</span>}
+                      </div>
+                    </div>
+                  )) : []),
+                ];
+              });
+            })()}
           </div>
         </div>
       )}

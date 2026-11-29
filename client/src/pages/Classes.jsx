@@ -19,6 +19,8 @@ export default function Classes() {
   const [showImport, setShowImport] = useState(false);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null); // { token, rows, summary }
+  // 班级列表按年级折叠：已展开的年级集合
+  const [expandedGrades, setExpandedGrades] = useState(() => new Set());
 
   const load = async () => {
     try { setRows((await api.get('/classes')).data.data); } catch (e) { setError(errMsg(e)); }
@@ -113,6 +115,8 @@ export default function Classes() {
     return true;
   });
 
+  const toggleGrade = (g) => setExpandedGrades((p) => { const n = new Set(p); n.has(g) ? n.delete(g) : n.add(g); return n; });
+
   return (
     <div>
       <div className="page-head">
@@ -143,34 +147,55 @@ export default function Classes() {
           <table>
             <thead><tr><th>班级</th><th>类型</th><th className="num">人数</th><th className="num">统计班额</th><th>年级</th><th>学科</th><th>所属 / 合班</th><th style={{ width: 70 }}>操作</th></tr></thead>
             <tbody>
-              {filtered.map((r) => (
-                <tr key={r.id}>
-                  <td className="strong">{r.name}</td>
-                  <td><span className={`badge ${r.type === '行政班' ? 'primary' : r.type === '分层' ? 'info' : 'warn'}`}>{r.type}</span></td>
-                  <td className="num">{r.type === '走班' ? (r.student_count > 0 ? r.student_count : '-') : r.student_count}</td>
-                  <td className="num">{r.effective_size}</td>
-                  <td>{r.grade || '-'}</td>
-                  <td>{r.subject || '-'}</td>
-                  <td>
-                    {r.type === '分层'
-                      ? (rows.find((x) => x.id === r.parent_id)?.name || '-')
-                      : r.type === '走班'
-                        ? (r.members?.map((m) => m.name).join('、') || '-')
-                        : (r.children?.length ? `分层：${r.children.map((c) => c.name).join('、')}` : '-')}
-                  </td>
-                  <td>
-                    <div className="toolbar" style={{ marginBottom: 0 }}>
-                      <button className="btn sm" onClick={() => startEdit(r)}>编辑</button>
-                      <button className="btn sm danger" onClick={() => removeClass(r)}>删除</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {filtered.length === 0 && (
-                <tr><td colSpan={8} className="muted">
-                  {rows.length === 0 ? '暂无班级，请新增或批量导入' : '无匹配结果'}
-                </td></tr>
-              )}
+              {(() => {
+                if (filtered.length === 0) {
+                  return <tr><td colSpan={8} className="muted">{rows.length === 0 ? '暂无班级，请新增或批量导入' : '无匹配结果'}</td></tr>;
+                }
+                // 按年级分组折叠（无年级归「未分年级」）
+                const byGrade = new Map();
+                for (const c of filtered) {
+                  const k = c.grade || '未分年级';
+                  if (!byGrade.has(k)) byGrade.set(k, []);
+                  byGrade.get(k).push(c);
+                }
+                const grades = [...byGrade.keys()].sort((a, b) => (a === '未分年级' ? 1 : b === '未分年级' ? -1 : a.localeCompare(b, 'zh')));
+                return grades.flatMap((g) => {
+                  const items = byGrade.get(g);
+                  const open = expandedGrades.has(g);
+                  return [
+                    <tr key={`g-${g}`} className="app-date-row" onClick={() => toggleGrade(g)}>
+                      <td colSpan={8}>
+                        <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
+                        <strong className="app-date-label">{g}</strong>
+                        <span className="hint" style={{ marginLeft: 8 }}>{items.length} 个班</span>
+                      </td>
+                    </tr>,
+                    ...(open ? items.map((r) => (
+                      <tr key={r.id}>
+                        <td className="strong">{r.name}</td>
+                        <td><span className={`badge ${r.type === '行政班' ? 'primary' : r.type === '分层' ? 'info' : 'warn'}`}>{r.type}</span></td>
+                        <td className="num">{r.type === '走班' ? (r.student_count > 0 ? r.student_count : '-') : r.student_count}</td>
+                        <td className="num">{r.effective_size}</td>
+                        <td>{r.grade || '-'}</td>
+                        <td>{r.subject || '-'}</td>
+                        <td>
+                          {r.type === '分层'
+                            ? (rows.find((x) => x.id === r.parent_id)?.name || '-')
+                            : r.type === '走班'
+                              ? (r.members?.map((m) => m.name).join('、') || '-')
+                              : (r.children?.length ? `分层：${r.children.map((c) => c.name).join('、')}` : '-')}
+                        </td>
+                        <td>
+                          <div className="toolbar" style={{ marginBottom: 0 }}>
+                            <button className="btn sm" onClick={() => startEdit(r)}>编辑</button>
+                            <button className="btn sm danger" onClick={() => removeClass(r)}>删除</button>
+                          </div>
+                        </td>
+                      </tr>
+                    )) : []),
+                  ];
+                });
+              })()}
             </tbody>
           </table>
         </div>

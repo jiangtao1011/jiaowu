@@ -1330,13 +1330,15 @@ router.get('/my-course-applications', authRequired, (req, res) => {
 router.get('/tasks/:taskId/applications', authRequired, (req, res) => {
   const taskId = Number(req.params.taskId);
   const rows = db.prepare(`
-    SELECT a.*, t.name AS teacher_name, fu.name AS filled_by_name, ru.name AS reviewed_by_name
+    SELECT a.*, t.name AS teacher_name, fu.name AS filled_by_name, ru.name AS reviewed_by_name,
+           c.name AS class_name, c.grade AS class_grade
     FROM applications a
     LEFT JOIN teachers t ON t.id = a.teacher_id
     LEFT JOIN users fu ON fu.id = a.filled_by
     LEFT JOIN users ru ON ru.id = a.reviewed_by
+    LEFT JOIN classes c ON c.id = a.class_id
     WHERE a.task_id = ?
-    ORDER BY a.id DESC`).all(taskId);
+    ORDER BY a.date DESC, a.id DESC`).all(taskId);
   const attStmt = db.prepare('SELECT id, filename, size FROM application_attachments WHERE application_id = ?');
   return res.json({ ok: true, data: rows.map((a) => ({
     ...a,

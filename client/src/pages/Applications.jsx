@@ -7,7 +7,7 @@ import ImportPreview from '../components/ImportPreview.jsx';
 import { downloadShareImage } from '../utils/shareImage.js';
 
 const STATUS = { pending: '待年级组长审核', grade_approved: '待课程中心终审', approved: '已通过', rejected: '已驳回', withdrawn: '已撤回' };
-const STATUS_CLS = { pending: 'warn', grade_approved: 'info', approved: 'ok', rejected: '', withdrawn: 'info' };
+const STATUS_CLS = { pending: 'warn', grade_approved: 'info', approved: 'ok', rejected: 'danger', withdrawn: 'info' };
 
 // 值日日报状态 → 文案 + 徽标色（复用现有 badge 语义色）
 const DUTY_STATUS = {
@@ -58,6 +58,8 @@ export default function Applications() {
   const [taskModal, setTaskModal] = useState(false); // 课程新建/编辑弹窗
   const [openTask, setOpenTask] = useState(null);
   const [apps, setApps] = useState([]);
+  const [appFilter, setAppFilter] = useState('pending'); // 审核筛选：pending(待审核) | approved | rejected | all
+  const [expandedAppDates, setExpandedAppDates] = useState(() => new Set()); // 已展开的日期分组
   const [linkModal, setLinkModal] = useState(null); // 分享弹层
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);
@@ -88,6 +90,7 @@ export default function Applications() {
   const [dutyReports, setDutyReports] = useState([]);         // 日报列表
   const [dutyForm, setDutyForm] = useState({ teacher_id: '', grade: '', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' }); // once | fixed
   const [dutyReportStatus, setDutyReportStatus] = useState(''); // 日报筛选状态
+  const [dutyReviewOpen, setDutyReviewOpen] = useState(false); // 值日日报审核弹窗
   const [dutyImportFile, setDutyImportFile] = useState(null); // 值日批量导入文件
   const [dutyImportPreview, setDutyImportPreview] = useState(null); // { token, rows, summary }
   const loadDuty = async () => {
@@ -483,8 +486,13 @@ export default function Applications() {
 
   const openApps = async (task) => {
     setOpenTask(task);
+    setAppFilter('pending'); // 默认看待审核
+    setExpandedAppDates(new Set());
     try { setApps((await api.get(`/applications/tasks/${task.id}/applications`)).data.data); } catch (e) { toast.error(errMsg(e)); }
   };
+
+  // 折叠某日期分组
+  const toggleAppDate = (d) => setExpandedAppDates((s) => { const n = new Set(s); n.has(d) ? n.delete(d) : n.add(d); return n; });
 
   const reviewApp = async (id, approved, periodType) => {
     try {
@@ -974,81 +982,112 @@ export default function Applications() {
           </div>
 
           {openTask && (
-            <div className="card" style={{ borderColor: 'var(--primary)' }}>
-              <div className="toolbar">
-                <h3 style={{ margin: 0 }}>{openTask.title}</h3>
+            <div className="modal-overlay" onClick={() => setOpenTask(null)}>
+              <div className="modal review-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-head">
+                <h3>{openTask.title}</h3>
+                <button className="btn ghost sm" onClick={() => setOpenTask(null)}>关闭</button>
+              </div>
+              <div className="toolbar" style={{ marginBottom: 8 }}>
                 <span className="badge">{openTask.pay_mode === '正课折算' ? '正课折算' : (openTask.pay_mode === '固定折算' || openTask.pay_mode === '折算' ? '固定折算' : '按次计酬')}</span>
+                {openTask.grade && <span className="badge neutral">{openTask.grade}</span>}
+                {openTask.subject && <span className="badge neutral">{openTask.subject}</span>}
                 <span className="spacer" />
                 <button className="btn sm" onClick={() => { setCourseImport({ task: openTask, file: null }); setCoursePreview(null); }}>批量导入</button>
                 <button className="btn sm" onClick={() => openLinkModal(openTask)}>分享</button>
-                <button className="btn sm" onClick={() => setOpenTask(null)}>关闭</button>
               </div>
-              <p className="muted">
-                {openTask.grade ? `年级：${openTask.grade} · ` : ''}
-                {openTask.subject ? `学科：${openTask.subject} · ` : ''}
+              <p className="muted" style={{ marginTop: 0 }}>
                 计酬：{openTask.pay_mode === '正课折算' ? `${openTask.subject}（正课折算·学科+班额系数）` : `${openTask.period_type}（${openTask.pay_mode === '折算' || openTask.pay_mode === '固定折算' ? '固定折算·不计钱' : '按次计酬'}）`}
               </p>
 
-              <table className="mt">
-                <thead><tr><th>教师</th><th>日期</th><th>课时数</th><th>填报内容</th><th>状态</th><th>操作</th></tr></thead>
-                <tbody>
-                  {apps.map((a) => (
-                    <tr key={a.id}>
-                      <td>{a.teacher_name || '-'}</td>
-                      <td>{a.date || '-'}</td>
-                      <td>{openTask.pay_mode === '按次计酬' ? `${a.unit_count ?? a.period_count ?? 1} 次` : `${a.period_count || 1} 节`}</td>
-                      <td>{(() => {
-                        try { return Object.values(a.form_data || {}).join(' / '); } catch { return '-'; }
-                      })()}{a.attachments?.length > 0 && (
+              {/* 状态筛选 */}
+              <div className="app-filter-bar">
+                {[
+                  { key: 'pending', label: '待审核' },
+                  { key: 'approved', label: '已通过' },
+                  { key: 'rejected', label: '已驳回' },
+                  { key: 'all', label: '全部' },
+                ].map((f) => (
+                  <button key={f.key} className={`app-filter-btn ${appFilter === f.key ? 'on' : ''}`} onClick={() => setAppFilter(f.key)}>
+                    {f.label}
+                    <span className="app-filter-count">{f.key === 'all' ? apps.length : apps.filter((a) => a.status === f.key).length}</span>
+                  </button>
+                ))}
+              </div>
+
+              {(() => {
+                const visible = apps.filter((a) => appFilter === 'all' || a.status === appFilter);
+                if (visible.length === 0) {
+                  return <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>{appFilter === 'pending' ? '暂无待审核申报' : '暂无记录'}</p>;
+                }
+                // 按日期分组（YYYY-MM-DD），同一天折叠
+                const dateOf = (a) => (a.date ? String(a.date).slice(0, 10) : '未定日期');
+                const dates = [...new Set(visible.map(dateOf))].sort((a, b) => (a === '未定日期' ? 1 : b === '未定日期' ? -1 : (a < b ? 1 : -1)));
+
+                const renderAppRow = (a) => (
+                  <tr key={a.id}>
+                    <td className="strong">{a.teacher_name || '-'}</td>
+                    <td>{a.class_grade || a.class_name || '-'}</td>
+                    <td className="num">{openTask.pay_mode === '按次计酬' ? `${a.unit_count ?? a.period_count ?? 1} 次` : `${a.period_count || 1} 节`}</td>
+                    <td>
+                      {(() => { try { return Object.values(a.form_data || {}).join(' / '); } catch { return '-'; } })()}
+                      {a.attachments?.length > 0 && (
                         <div className="att-links" style={{ marginTop: 4 }}>
                           {a.attachments.map((att) => (
-                            <button key={att.id} className="btn ghost sm" onClick={() => previewAttachment(att)} title={att.filename}>
-                              📎 {att.filename || '附件'}
-                            </button>
+                            <button key={att.id} className="btn ghost sm" onClick={() => previewAttachment(att)} title={att.filename}>📎 {att.filename || '附件'}</button>
                           ))}
                         </div>
-                      )}</td>
-                      <td><span className={`badge ${STATUS_CLS[a.status]}`}>{STATUS[a.status]}</span></td>
-                      <td>
-                        <div className="row-actions">
-                          <button className="btn sm" onClick={() => setOpenActionId(openActionId === `app-${a.id}` ? null : `app-${a.id}`)}>操作</button>
-                          {openActionId === `app-${a.id}` && (
-                            <div className="row-actions-menu">
-                              {isAdmin && a.status === 'pending' && !a.is_charge && (openTask.pay_mode === '固定折算' || openTask.pay_mode === '折算') && (
-                                <select
-                                  style={{ width: '100%', padding: '4px 8px', marginBottom: 4 }}
-                                  value={appCoefMap[a.id] || openTask.period_type || ''}
-                                  onChange={(e) => setAppCoefMap({ ...appCoefMap, [a.id]: e.target.value })}
-                                  title="折算档位（按实际时长手工调整）"
-                                >
-                                  {typeCoefs.map((t) => <option key={t.id} value={t.name}>{t.name}（{t.coefficient}）</option>)}
-                                </select>
-                              )}
-                              {isAdmin && a.status === 'pending' && (
-                                <>
-                                  {a.is_charge ? (
-                                    <button className="btn sm primary" onClick={() => { setOpenActionId(null); openChargeReview(a); }}>通过并录入</button>
-                                  ) : (
-                                    <button className="btn sm primary" onClick={() => { setOpenActionId(null); reviewApp(a.id, true, appCoefMap[a.id]); }}>通过</button>
-                                  )}
-                                  <button className="btn sm danger" onClick={() => { setOpenActionId(null); reviewApp(a.id, false); }}>驳回</button>
-                                </>
-                              )}
-                              {isAdmin && a.status === 'approved' && (
-                                <button className="btn sm danger" onClick={() => { setOpenActionId(null); withdrawApp(a.id); }}>撤回</button>
-                              )}
-                              {isAdmin && (
-                                <button className="btn sm danger" onClick={() => { setOpenActionId(null); deleteApp(a.id); }}>删除</button>
-                              )}
-                            </div>
+                      )}
+                    </td>
+                    <td><span className={`badge ${STATUS_CLS[a.status]}`}>{STATUS[a.status]}</span></td>
+                    <td className="app-actions">
+                      {/* 待审核：内联通过/驳回，不再藏下拉 */}
+                      {isAdmin && a.status === 'pending' && (
+                        <>
+                          {a.is_charge ? (
+                            <button className="btn sm primary" onClick={() => openChargeReview(a)}>通过并录入</button>
+                          ) : (
+                            <button className="btn sm primary" onClick={() => reviewApp(a.id, true, appCoefMap[a.id])}>通过</button>
                           )}
-                        </div>
+                          <button className="btn sm danger" onClick={() => reviewApp(a.id, false)}>驳回</button>
+                          {(openTask.pay_mode === '固定折算' || openTask.pay_mode === '折算') && (
+                            <select
+                              className="app-coef-select"
+                              value={appCoefMap[a.id] || openTask.period_type || ''}
+                              onChange={(e) => setAppCoefMap({ ...appCoefMap, [a.id]: e.target.value })}
+                              title="折算档位（按实际时长手工调整）"
+                            >
+                              {typeCoefs.map((t) => <option key={t.id} value={t.name}>{t.name}（{t.coefficient}）</option>)}
+                            </select>
+                          )}
+                        </>
+                      )}
+                      {isAdmin && a.status === 'approved' && (
+                        <button className="btn sm danger" onClick={() => withdrawApp(a.id)}>撤回</button>
+                      )}
+                      {isAdmin && a.status !== 'approved' && (
+                        <button className="btn sm danger" onClick={() => deleteApp(a.id)}>删除</button>
+                      )}
+                    </td>
+                  </tr>
+                );
+
+                return dates.flatMap((d) => {
+                  const dayItems = visible.filter((x) => dateOf(x) === d);
+                  const open = expandedAppDates.has(d);
+                  return [
+                    <tr key={`d-${d}`} className="app-date-row" onClick={() => toggleAppDate(d)}>
+                      <td colSpan={6}>
+                        <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
+                        <strong className="app-date-label">{d === '未定日期' ? '未定日期' : d}</strong>
+                        <span className="hint" style={{ marginLeft: 8 }}>{dayItems.length} 条</span>
                       </td>
-                    </tr>
-                  ))}
-                  {apps.length === 0 && <tr><td colSpan={6} className="muted">暂无申报记录</td></tr>}
-                </tbody>
-              </table>
+                    </tr>,
+                    ...(open ? dayItems.map(renderAppRow) : []),
+                  ];
+                });
+              })()}
+              </div>
             </div>
           )}
         </>
@@ -1142,10 +1181,27 @@ export default function Applications() {
             )}
           </div>
 
-          {/* 值日日报审核 */}
+          {/* 值日日报审核：入口按钮，点击弹出审核窗 */}
           <div className="card">
             <div className="card-head">
               <h3>值日日报审核</h3>
+              <button className="btn primary sm" onClick={() => setDutyReviewOpen(true)}>
+                审核日报{dutyReports.length > 0 ? `（${dutyReports.length}）` : ''}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* 值日日报审核弹窗 */}
+      {dutyReviewOpen && (
+        <div className="modal-overlay" onClick={() => setDutyReviewOpen(false)}>
+          <div className="modal review-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>值日日报审核</h3>
+              <button className="btn ghost sm" onClick={() => setDutyReviewOpen(false)}>关闭</button>
+            </div>
+            <div className="toolbar" style={{ marginBottom: 12 }}>
               <select value={dutyReportStatus} onChange={(e) => setDutyReportStatus(e.target.value)} style={{ width: 130 }}>
                 <option value="">全部状态</option>
                 <option value="pending">待一审</option>
@@ -1153,6 +1209,7 @@ export default function Applications() {
                 <option value="approved">已通过</option>
                 <option value="rejected">已驳回</option>
               </select>
+              <span className="hint">共 {dutyReports.length} 条</span>
             </div>
             {dutyReports.length === 0 ? (
               <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>暂无值日日报</p>
@@ -1196,7 +1253,7 @@ export default function Applications() {
               </div>
             )}
           </div>
-        </>
+        </div>
       )}
 
       {/* 课程填报批量导入弹窗 */}

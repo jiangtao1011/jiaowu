@@ -39,6 +39,8 @@ export default function Notices() {
   const [qrDataUrl, setQrDataUrl] = useState('');
   const taRef = React.useRef(null);
   const imgRef = React.useRef(null);
+  // 通知列表按月折叠：已展开的月份集合
+  const [expandedMonths, setExpandedMonths] = useState(() => new Set());
 
   const load = async () => {
     try { setRows((await api.get('/notices')).data.data); } catch (e) { setError(errMsg(e)); }
@@ -230,6 +232,8 @@ export default function Notices() {
   };
 
   const fmt = (d) => (d ? String(d).replace('T', ' ').slice(0, 16) : '');
+  const monthOf = (n) => (n.created_at ? String(n.created_at).slice(0, 7) : '未定月份');
+  const toggleMonth = (m) => setExpandedMonths((s) => { const n = new Set(s); n.has(m) ? n.delete(m) : n.add(m); return n; });
 
   return (
     <div>
@@ -305,29 +309,52 @@ export default function Notices() {
           <table>
             <thead><tr><th>标题</th><th>类型</th><th>状态</th><th>已读</th><th>赞</th><th>回复</th><th>创建时间</th><th>操作</th></tr></thead>
             <tbody>
-              {rows.map((n) => (
-                <tr key={n.id}>
-                  <td className="strong">{n.title}</td>
-                  <td><span className={`badge ${TYPE_STYLES[n.type] || 'default'}`}>{n.type}</span></td>
-                  <td>{n.publish_status === 'published' ? <span className="badge ok">已发布</span> : <span className="badge warn">草稿</span>}</td>
-                  <td className="num">{n.read_count ?? 0}</td>
-                  <td className="num">{n.like_count ?? 0}</td>
-                  <td className="num">{n.reply_count ?? 0}</td>
-                  <td>{fmt(n.created_at)}</td>
-                  <td>
-                    <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
-                      <button className="btn sm" onClick={() => openDetail(n.id)}>详情</button>
-                      <button className="btn sm" onClick={() => startEdit(n)}>编辑</button>
-                      <button className="btn sm" onClick={() => openLinkModal(n)}>复制链接</button>
-                      {n.publish_status === 'published'
-                        ? <button className="btn sm" onClick={() => unpublish(n.id)}>下线</button>
-                        : <button className="btn sm primary" onClick={() => publish(n.id)}>发布</button>}
-                      <button className="btn sm danger" onClick={() => remove(n.id)}>删除</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {rows.length === 0 && <tr><td colSpan={8} className="muted">暂无通知</td></tr>}
+              {(() => {
+                if (rows.length === 0) return <tr><td colSpan={8} className="muted">暂无通知</td></tr>;
+                // 按月折叠（月份倒序，最新在上）
+                const byMonth = new Map();
+                for (const n of rows) {
+                  const k = monthOf(n);
+                  if (!byMonth.has(k)) byMonth.set(k, []);
+                  byMonth.get(k).push(n);
+                }
+                const months = [...byMonth.keys()].sort((a, b) => (a === '未定月份' ? 1 : b === '未定月份' ? -1 : (a < b ? 1 : -1)));
+                return months.flatMap((m) => {
+                  const items = byMonth.get(m);
+                  const open = expandedMonths.has(m);
+                  return [
+                    <tr key={`m-${m}`} className="app-date-row" onClick={() => toggleMonth(m)}>
+                      <td colSpan={8}>
+                        <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
+                        <strong className="app-date-label">{m === '未定月份' ? '未定月份' : `${m.slice(0,4)}年${m.slice(5,7)}月`}</strong>
+                        <span className="hint" style={{ marginLeft: 8 }}>{items.length} 条</span>
+                      </td>
+                    </tr>,
+                    ...(open ? items.map((n) => (
+                      <tr key={n.id}>
+                        <td className="strong">{n.title}</td>
+                        <td><span className={`badge ${TYPE_STYLES[n.type] || 'default'}`}>{n.type}</span></td>
+                        <td>{n.publish_status === 'published' ? <span className="badge ok">已发布</span> : <span className="badge warn">草稿</span>}</td>
+                        <td className="num">{n.read_count ?? 0}</td>
+                        <td className="num">{n.like_count ?? 0}</td>
+                        <td className="num">{n.reply_count ?? 0}</td>
+                        <td>{fmt(n.created_at)}</td>
+                        <td>
+                          <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                            <button className="btn sm" onClick={() => openDetail(n.id)}>详情</button>
+                            <button className="btn sm" onClick={() => startEdit(n)}>编辑</button>
+                            <button className="btn sm" onClick={() => openLinkModal(n)}>复制链接</button>
+                            {n.publish_status === 'published'
+                              ? <button className="btn sm" onClick={() => unpublish(n.id)}>下线</button>
+                              : <button className="btn sm primary" onClick={() => publish(n.id)}>发布</button>}
+                            <button className="btn sm danger" onClick={() => remove(n.id)}>删除</button>
+                          </div>
+                        </td>
+                      </tr>
+                    )) : []),
+                  ];
+                });
+              })()}
             </tbody>
           </table>
         </div>
