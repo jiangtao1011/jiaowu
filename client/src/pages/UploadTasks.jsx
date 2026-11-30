@@ -68,7 +68,7 @@ export default function UploadTasks() {
     <div>
       <div className="page-head">
         <h2 className="page-title">教学计划上传</h2>
-        <p className="page-sub">自定义上传内容、指定人员、要求与截止时间，在线浏览</p>
+        <p className="page-sub">自定义上传内容 · 指定人员 · 截止时间</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}

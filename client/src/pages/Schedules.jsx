@@ -960,7 +960,7 @@ export default function Schedules() {
     <div>
       <div className="page-head">
         <h2 className="page-title">课表与调课</h2>
-        <p className="page-sub">行政班、分层、走班合并显示 · 点击格子看详情 · 拖拽课块调换教师</p>
+        <p className="page-sub">点击格子看详情 · 拖拽课块调课</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}

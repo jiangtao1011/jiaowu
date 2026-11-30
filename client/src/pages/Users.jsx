@@ -77,7 +77,7 @@ export default function Users() {
     <div>
       <div className="page-head">
         <h2 className="page-title">账号管理</h2>
-        <p className="page-sub">教务员统一创建和管理账号 · 账号可绑定教师档案，绑定后登录即自动识别身份（用于自主申报）</p>
+        <p className="page-sub">账号管理 · 绑定教师档案</p>
       </div>
 
       {!canManage && <div className="alert error">无权限：仅管理员和教务员可管理账号。</div>}

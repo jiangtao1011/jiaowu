@@ -672,7 +672,7 @@ export default function Applications() {
     <div>
       <div className="page-head">
         <h2 className="page-title">课务申报</h2>
-        <p className="page-sub">课时申报（晚自习/答疑/晚练等按次计酬 + 早自习折算，年级组长一审 → 课程中心终审后进入课表）· 竞赛课/私人定制课申报</p>
+        <p className="page-sub">课时申报 · 竞赛课 · 私人定制课 · 值日安排</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}
@@ -697,7 +697,7 @@ export default function Applications() {
               <button className="btn primary" onClick={importQna} disabled={!importFile}>预览</button>
               <button className="btn" onClick={downloadTemplate}>下载导入模板</button>
             </div>
-            <p className="muted" style={{ margin: 0 }}>表头：年级、学科、类型、教师、班级、发生日期、节数、星期、节次、内容。导入后统一待审核。</p>
+            <p className="muted" style={{ margin: 0 }}>表头：年级、学科、类型、教师、班级、日期、节数、星期、节次、内容</p>
           </div>}
 
           {isAdmin && <div className="card apply-settings">
@@ -1100,7 +1100,6 @@ export default function Applications() {
           <div className="card">
             <div className="card-head">
               <h3>安排值日</h3>
-              <span className="muted" style={{ fontSize: 12.5 }}>值日老师履职后上传日报截图，两级审批通过后按档位计酬</span>
             </div>
             <div className="seg-switch">
               <button className={`seg-btn ${dutyForm.mode === 'once' ? 'on' : ''}`} onClick={() => setDutyForm({ ...dutyForm, mode: 'once' })}>临时单次</button>

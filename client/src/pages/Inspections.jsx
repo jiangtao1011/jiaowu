@@ -452,7 +452,7 @@ export default function Inspections() {
     <div>
       <div className="page-head">
         <h2 className="page-title">常规检查</h2>
-        <p className="page-sub">检查类型两级归类、各自打分维度；周期检查标周次；打分沉淀教师、备课组、教研组评价</p>
+        <p className="page-sub">检查记录 · 提交检查 · 检查统计 · 检查类型</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}
@@ -614,7 +614,7 @@ export default function Inspections() {
 
           {linkType ? (
             <div className="link-section">
-              <div className="link-head">课表联动 <span className="muted">（选班级 + 节次，自动带出课程信息）</span></div>
+              <div className="link-head">课表联动 <span className="muted">（选班级 + 节次，自动带出课程）</span></div>
               <div className="form-row">
                 <label>班级</label>
                 <select value={classId} onChange={(e) => { setClassId(e.target.value); setPeriodNo(''); setTeacherId(''); setSubject(''); }}>
@@ -665,7 +665,7 @@ export default function Inspections() {
             </div>
           ) : (
             <div className="link-section">
-              <div className="link-head">检查对象 <span className="muted">（该类型无需课表联动，直接选择被检查教师）</span></div>
+              <div className="link-head">检查对象 <span className="muted">（直接选择被检查教师）</span></div>
               <div className="form-grid">
                 <div>
                   <label>班级</label>

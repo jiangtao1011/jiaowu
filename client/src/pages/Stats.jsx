@@ -373,7 +373,7 @@ export default function Stats() {
     <div>
       <div className="page-head">
         <h2 className="page-title">统计中心</h2>
-        <p className="page-sub">课酬统计与统计配置；后续将扩展教学业绩等其它统计口径</p>
+        <p className="page-sub">课酬统计 · 统计配置</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}

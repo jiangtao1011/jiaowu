@@ -407,7 +407,7 @@ export default function Dashboard() {
 
       {/* 工作日历 */}
       <div className="card">
-        <div className="card-head"><h3>教务工作日历</h3><span className="muted" style={{ fontSize: 12.5 }}>登记月工作计划，开启提醒后将在工作台提示</span></div>
+        <div className="card-head"><h3>教务工作日历</h3></div>
         <WorkCalendar />
       </div>
     </div>

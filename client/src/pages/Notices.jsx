@@ -239,7 +239,7 @@ export default function Notices() {
     <div>
       <div className="page-head">
         <h2 className="page-title">通知</h2>
-        <p className="page-sub">课务调整、考试通知；正文支持 Markdown 排版，生成链接发到工作群</p>
+        <p className="page-sub">课务调整 · 考试通知</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}

@@ -121,7 +121,7 @@ export default function Classes() {
     <div>
       <div className="page-head">
         <h2 className="page-title">班级信息</h2>
-        <p className="page-sub">行政班、行政班分层、走班（多班合班）及人数；点击「编辑」可修改</p>
+        <p className="page-sub">行政班 · 分层 · 走班合班</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}
@@ -271,7 +271,7 @@ export default function Classes() {
               <h3>批量导入班级</h3>
               <button className="btn ghost" onClick={() => setShowImport(false)}>关闭</button>
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>表头：班级名称、类型（行政班/分层/走班）、人数、年级、所属班级、学科。分层在「所属班级」填父班级名；走班在「所属班级」用逗号列出合班的多个行政班。</p>
+            <p className="muted" style={{ marginTop: 0 }}>表头：班级名称、类型、人数、年级、所属班级、学科</p>
             <div className="toolbar">
               <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => setFile(e.target.files[0])} style={{ width: 'auto' }} />
               <button className="btn primary" onClick={importFile} disabled={!file}>预览</button>

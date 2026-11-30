@@ -29,7 +29,7 @@ export default function Admin() {
     <div>
       <div className="page-head">
         <h2 className="page-title">数据库管理</h2>
-        <p className="page-sub">仅供管理员使用 · 备份、恢复与数据查看</p>
+        <p className="page-sub">备份 · 恢复 · 数据查看</p>
       </div>
 
       <div className="toolbar">

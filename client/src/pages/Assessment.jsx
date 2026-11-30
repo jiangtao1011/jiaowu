@@ -548,7 +548,7 @@ export default function Assessment() {
       {tab === 'config' && admin && (
         <div className="card">
           <div className="card-head"><h3>考核结构配置（率权重）</h3></div>
-          <p className="muted" style={{ marginTop: 0 }}>单次考试考核分 = Σ(各率 × 权重) / Σ权重 ×（满分/100）。默认 A率×0.6 + B率×0.4。</p>
+          <p className="muted" style={{ marginTop: 0 }}>考核分 = Σ(各率 × 权重) / Σ权重 ×（满分/100）</p>
           <div className="form-grid" style={{ maxWidth: 520 }}>
             {RATE_KEYS.map((r) => (
               <div className="field" key={r.key}>
@@ -562,7 +562,6 @@ export default function Assessment() {
             </div>
           </div>
           <button className="btn primary" onClick={saveConfig}>保存配置</button>
-          <p className="muted" style={{ marginTop: 12 }}>提示：考试类型权重（期末/学考等）在「考试类型」字典中配置，见考试录入时类型选择。</p>
         </div>
       )}
 

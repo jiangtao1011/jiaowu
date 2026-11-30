@@ -114,7 +114,7 @@ export default function Teachers() {
     <div>
       <div className="page-head">
         <h2 className="page-title">教师信息</h2>
-        <p className="page-sub">教师基本信息、所带班级及课酬标准；点击「编辑」可修改</p>
+        <p className="page-sub">教师档案 · 课酬标准</p>
       </div>
 
       {error && <div className="alert error">{error}</div>}
