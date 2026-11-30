@@ -525,6 +525,8 @@ ensureColumn('lesson_instances', 'source_id', 'INTEGER');
 ensureColumn('users', 'teacher_id', 'INTEGER REFERENCES teachers(id)');
 // 迁移：users 增加 managed_grade（负责年级，仅「年级组长」角色使用，用于批量申报年级范围限定）
 ensureColumn('users', 'managed_grade', 'TEXT');
+// 迁移：users 增加 deleted（软删除标记，账号删除后保留历史引用，列表不再显示）
+ensureColumn('users', 'deleted', 'INTEGER NOT NULL DEFAULT 0');
 // 迁移：substitute_requests 增加 to_date（临时代课结束日期，左闭右开；空=长期）
 ensureColumn('substitute_requests', 'to_date', 'TEXT');
 // 迁移：schedule_changes 增加 inserted_schedule_ids / reverted（课务调整撤回支持）

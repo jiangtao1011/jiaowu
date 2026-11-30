@@ -7,12 +7,13 @@ const router = Router();
 
 router.use(authRequired);
 
-// 列表（所有登录用户可查看，供选择人员等）
+// 列表（所有登录用户可查看，供选择人员等）；过滤已软删除的账号
 router.get('/', (req, res) => {
   const rows = db
     .prepare(`SELECT u.id, u.username, u.name, u.role, u.phone, u.active, u.teacher_id, u.managed_grade, u.created_at,
                      t.name AS teacher_name
               FROM users u LEFT JOIN teachers t ON t.id = u.teacher_id
+              WHERE u.deleted = 0
               ORDER BY u.id`)
     .all();
   return res.json({ ok: true, data: rows });
@@ -72,6 +73,21 @@ router.patch('/:id', roleRequired(...USER_EDIT_ROLES), (req, res) => {
     db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, id);
   }
   logAudit(req.user.id, 'update_user', `users:${id}`, `更新用户 ${target.username}`);
+  return res.json({ ok: true, data: { id } });
+});
+
+// 软删除用户（仅 admin）。账号被大量审计/历史字段引用，故软删而非物理删除：
+// 标记 deleted=1，列表不再显示，历史引用保持完整。
+router.delete('/:id', roleRequired(...USER_EDIT_ROLES), (req, res) => {
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ ok: false, error: '用户不存在' });
+  if (req.user.role !== 'admin') return res.status(403).json({ ok: false, error: '仅管理员可删除账号' });
+  if (target.id === req.user.id) return res.status(400).json({ ok: false, error: '不能删除当前登录账号' });
+  if (target.active) return res.status(400).json({ ok: false, error: '该账号仍在启用中，请先停用再删除' });
+
+  db.prepare('UPDATE users SET deleted = 1 WHERE id = ?').run(id);
+  logAudit(req.user.id, 'delete_user', `users:${id}`, `软删除账号 ${target.username}`);
   return res.json({ ok: true, data: { id } });
 });
 

@@ -13,6 +13,8 @@ export default function Users() {
   const [form, setForm] = useState({ username: '', password: '', name: '', role: '教师', phone: '', teacher_id: '', managed_grade: '' });
   const [editing, setEditing] = useState(null); // 正在编辑的用户 id；null 表示新建
   const [showForm, setShowForm] = useState(false); // 新建/编辑弹窗
+  const [page, setPage] = useState(1); // 当前页码
+  const PAGE_SIZE = 15;
 
   const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
   const canManage = canEditUser(user); // admin + 教务主任
@@ -54,6 +56,15 @@ export default function Users() {
     } catch (e) { toast.error(errMsg(e)); }
   };
 
+  const removeUser = async (u) => {
+    if (!(await toast.confirm(`确定删除账号「${u.name}」？删除后无法登录，历史数据保留。`, { danger: true }))) return;
+    try {
+      await api.delete(`/users/${u.id}`);
+      toast.success('账号已删除');
+      load();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
   const startEdit = (u) => {
     setEditing(u.id);
     setForm({
@@ -72,6 +83,9 @@ export default function Users() {
     setEditing(null);
     setForm({ username: '', password: '', name: '', role: '教师', phone: '', teacher_id: '', managed_grade: '' });
   };
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const pageRows = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   return (
     <div>
@@ -136,7 +150,7 @@ export default function Users() {
         <table>
           <thead><tr><th>用户名</th><th>姓名</th><th>角色</th><th>教师档案</th><th>负责年级</th><th>电话</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>
-            {rows.map((u) => (
+            {pageRows.map((u) => (
               <tr key={u.id}>
                 <td>{u.username}</td>
                 <td>{u.name}</td>
@@ -149,12 +163,23 @@ export default function Users() {
                   <div className="toolbar" style={{ marginBottom: 0 }}>
                     <button className="btn sm" onClick={() => startEdit(u)} disabled={user.role !== 'admin' && u.role === 'admin'}>编辑</button>
                     <button className="btn sm" onClick={() => toggleActive(u)} disabled={user.role !== 'admin' && u.role === 'admin'}>{u.active ? '停用' : '启用'}</button>
+                    {user.role === 'admin' && !u.active && (
+                      <button className="btn sm danger" onClick={() => removeUser(u)}>删除</button>
+                    )}
                   </div>
                 </td>
               </tr>
             ))}
+            {pageRows.length === 0 && <tr><td colSpan={8} className="muted">暂无账号</td></tr>}
           </tbody>
         </table>
+        {rows.length > PAGE_SIZE && (
+          <div className="pagination">
+            <button className="btn sm" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>上一页</button>
+            <span className="pagination-info">第 {page} / {totalPages} 页 · 共 {rows.length} 个账号</span>
+            <button className="btn sm" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>下一页</button>
+          </div>
+        )}
       </div>}
     </div>
   );
