@@ -320,9 +320,10 @@ export default function Schedules() {
   const [swapDraft, setSwapDraft] = useState(null); // 拖拽调课待确认：{ src, dst }
   const [swapPeriods, setSwapPeriods] = useState(false); // 整节对调弹窗开关
   const [spGrade, setSpGrade] = useState('');   // 整节对调：年级
-  const [spDay, setSpDay] = useState('');       // 整节对调：星期
-  const [spA, setSpA] = useState('');           // 整节对调：节次 A
-  const [spB, setSpB] = useState('');           // 整节对调：节次 B
+  const [spDay, setSpDay] = useState('');       // 整节对调：位置 A 星期
+  const [spA, setSpA] = useState('');           // 整节对调：位置 A 节次
+  const [spDayB, setSpDayB] = useState('');     // 整节对调：位置 B 星期
+  const [spB, setSpB] = useState('');           // 整节对调：位置 B 节次
   // 补录遗漏课程
   const [showAddSingle, setShowAddSingle] = useState(false);
   const [addForm, setAddForm] = useState({ class_id: '', teacher_id: '', subject: '', day_of_week: '', period_no: '', period_type: '正课', term: '常规', effective_from: '' });
@@ -580,12 +581,13 @@ export default function Schedules() {
 
   // 提交整节对调
   const confirmSwapPeriods = async () => {
-    if (!spGrade || !spDay || !spA || !spB) return toast.error('请完整选择年级、星期和两个节次');
-    if (spA === spB) return toast.error('两个节次不能相同');
-    if (!(await toast.confirm(`确定将 ${spGrade} 周${DAYS[Number(spDay) - 1]} 第${spA}节与第${spB}节的所有课整体互换（长期生效）？`, { danger: true }))) return;
+    if (!spGrade || !spDay || !spA || !spDayB || !spB) return toast.error('请完整选择年级、两个星期和两个节次');
+    if (spDay === spDayB && spA === spB) return toast.error('两个对调位置不能相同');
+    const label = (d, p) => `${spGrade} 周${DAYS[Number(d) - 1]} 第${p}节`;
+    if (!(await toast.confirm(`确定将 ${label(spDay, spA)} 与 ${label(spDayB, spB)} 的所有课整体互换（长期生效）？`, { danger: true }))) return;
     try {
       const r = await api.post('/schedules/swap-periods', {
-        grade: spGrade, day_of_week: Number(spDay), period_a: Number(spA), period_b: Number(spB), reason: '整节对调',
+        grade: spGrade, day_a: Number(spDay), period_a: Number(spA), day_b: Number(spDayB), period_b: Number(spB), reason: '整节对调',
       });
       toast.success(`已互换 ${r.data.data.swapped} 条课`);
       setSwapPeriods(false);
@@ -983,7 +985,7 @@ export default function Schedules() {
               <button className="btn ghost" onClick={() => setSwapPeriods(false)}>关闭</button>
             </div>
             <p className="muted" style={{ marginTop: 0 }}>
-              把某年级某星期的两个节次的全部课（含走班课）整体互换节次，长期生效。
+              把某年级两个节次（可同一天或不同星期）的全部课整体互换，长期生效。
             </p>
             <div className="form-grid">
               <div className="form-row">
@@ -993,20 +995,34 @@ export default function Schedules() {
                   {grades.map((g) => <option key={g} value={g}>{g}</option>)}
                 </select>
               </div>
-              <div className="form-row">
-                <label>星期</label>
-                <select value={spDay} onChange={(e) => setSpDay(e.target.value)}>
-                  <option value="">选择星期</option>
-                  {DAYS.map((d, i) => <option key={i + 1} value={i + 1}>{d}</option>)}
-                </select>
+            </div>
+            <div className="swap-pos">
+              <div className="form-grid">
+                <div className="form-row">
+                  <label>位置 A · 星期</label>
+                  <select value={spDay} onChange={(e) => setSpDay(e.target.value)}>
+                    <option value="">选择星期</option>
+                    {DAYS.map((d, i) => <option key={i + 1} value={i + 1}>{d}</option>)}
+                  </select>
+                </div>
+                <div className="form-row">
+                  <label>位置 A · 节次</label>
+                  <input type="number" min="1" step="1" value={spA} onChange={(e) => setSpA(e.target.value)} placeholder="如 7" />
+                </div>
               </div>
-              <div className="form-row">
-                <label>节次 A</label>
-                <input type="number" min="1" step="1" value={spA} onChange={(e) => setSpA(e.target.value)} placeholder="如 7" />
-              </div>
-              <div className="form-row">
-                <label>节次 B</label>
-                <input type="number" min="1" step="1" value={spB} onChange={(e) => setSpB(e.target.value)} placeholder="如 8" />
+              <div className="swap-arrow">⇄</div>
+              <div className="form-grid">
+                <div className="form-row">
+                  <label>位置 B · 星期</label>
+                  <select value={spDayB} onChange={(e) => setSpDayB(e.target.value)}>
+                    <option value="">选择星期</option>
+                    {DAYS.map((d, i) => <option key={i + 1} value={i + 1}>{d}</option>)}
+                  </select>
+                </div>
+                <div className="form-row">
+                  <label>位置 B · 节次</label>
+                  <input type="number" min="1" step="1" value={spB} onChange={(e) => setSpB(e.target.value)} placeholder="如 8" />
+                </div>
               </div>
             </div>
             <div className="toolbar" style={{ justifyContent: 'flex-end', marginTop: 16, marginBottom: 0 }}>

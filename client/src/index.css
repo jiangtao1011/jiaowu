@@ -718,7 +718,10 @@ a.stat-card:hover { border-color: var(--primary-300); color: var(--text); }
 .version-timeline .vt-node.latest .vt-dot { background: #f0a020; }
 
 /* 拖拽调课确认弹窗 */
-.swap-modal { max-width: 520px; }
+.swap-modal { max-width: 560px; }
+.swap-pos { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.swap-pos .form-grid { flex: 1; min-width: 0; }
+.swap-arrow { flex-shrink: 0; font-size: 22px; color: var(--muted); font-weight: 600; padding-top: 20px; }
 .swap-cards { display: flex; align-items: stretch; justify-content: center; gap: 12px; }
 .swap-card {
   flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px;
