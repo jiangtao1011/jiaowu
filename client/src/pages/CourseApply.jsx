@@ -60,6 +60,14 @@ export default function CourseApply() {
     })();
   }, [token]);
 
+  // 课程类型变化时，重置学生姓名槽位数量（一对二=2 个，一对多=初始 3 个，其余=1 个）
+  useEffect(() => {
+    if (!course) return;
+    if (course.period_type === '一对二') setStudentNames(['', '']);
+    else if (course.period_type === '一对多') setStudentNames(['', '', '']);
+    else setStudentNames(['']);
+  }, [course?.period_type]);
+
   // 拉取我的课程申报记录（本人全部课程申报）
   const loadMyRecords = async () => {
     try { setMyRecords((await api.get('/applications/my-course-applications')).data.data); } catch { /* 忽略 */ }
