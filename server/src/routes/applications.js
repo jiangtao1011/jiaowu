@@ -1104,6 +1104,46 @@ router.post('/tasks/:taskId/apply', authRequired, uploadAttachment.array('attach
     }
   }
 
+  // ===== 竞赛/培优课：同一天只能填报一次 =====
+  if (task.period_type === '竞赛' || task.period_type === '培优') {
+    const dup = db.prepare(`
+      SELECT id, status FROM applications
+      WHERE task_id = ? AND teacher_id = ? AND date = ? AND status IN ('pending', 'approved')
+      LIMIT 1`).get(taskId, teacherId, date);
+    if (dup) {
+      const label = task.period_type === '竞赛' ? '竞赛课' : '培优课';
+      return res.status(409).json({ ok: false, error: `${label} ${date} 已申报过，同一天只能填报一次` });
+    }
+  }
+
+  // ===== 私人订制（一对一/一对二/一对多）：同一天申报时间不能重叠 =====
+  if (task.pay_mode === '按次计酬') {
+    const startTime = String(fd.start_time ?? '').trim();
+    const endTime = String(fd.end_time ?? '').trim();
+    if (startTime && endTime) {
+      // 起止转分钟（当天内）
+      const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(t); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+      const s = toMin(startTime), e = toMin(endTime);
+      if (s != null && e != null && e > s) {
+        const sameDay = db.prepare(`
+          SELECT id, form_data, status FROM applications
+          WHERE teacher_id = ? AND date = ? AND status IN ('pending', 'approved')
+            AND task_id IN (SELECT id FROM application_tasks WHERE pay_mode = '按次计酬')
+        `).all(teacherId, date);
+        for (const r of sameDay) {
+          let other = {};
+          try { other = typeof r.form_data === 'string' ? JSON.parse(r.form_data) : (r.form_data || {}); } catch { other = {}; }
+          const os = toMin(String(other.start_time ?? '')), oe = toMin(String(other.end_time ?? ''));
+          if (os == null || oe == null) continue;
+          // 重叠：s < oe && os < e
+          if (s < oe && os < e) {
+            return res.status(409).json({ ok: false, error: `该时段与 ${date} 已有的私人订制申报（${other.student_name || '—'} ${other.start_time}~${other.end_time}）时间重叠，请调整时间` });
+          }
+        }
+      }
+    }
+  }
+
   const info = db.prepare(`
     INSERT INTO applications (task_id, teacher_id, form_data, period_count, date, class_id, period_no, subject, status, filled_by, unit_count, is_charge)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
