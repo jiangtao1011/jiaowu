@@ -905,7 +905,9 @@ function courseShare(req, task) {
 // 申报任务列表（含填报人数）
 router.get('/tasks', authRequired, (req, res) => {
   const rows = db.prepare(`
-    SELECT t.*, (SELECT COUNT(*) FROM applications a WHERE a.task_id = t.id) AS apply_count
+    SELECT t.*,
+      (SELECT COUNT(*) FROM applications a WHERE a.task_id = t.id) AS apply_count,
+      (SELECT COUNT(*) FROM applications a WHERE a.task_id = t.id AND a.status = 'pending') AS pending_count
     FROM application_tasks t ORDER BY t.id DESC`).all();
   return res.json({ ok: true, data: rows.map((t) => ({
     ...t,

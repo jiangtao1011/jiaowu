@@ -348,6 +348,7 @@ export default function Applications() {
   // 清空勾选（切换列表/筛选后自动失效）
   const clearSelection = () => setSelectedIds(new Set());
   const toggleDateGroup = (d) => setExpandedDates((s) => { const n = new Set(s); n.has(d) ? n.delete(d) : n.add(d); return n; });
+  // 待处理日期分组默认展开，expandedDates 存的是「已收起的日期」
 
   // 批量审核选中的记录（通过/驳回）
   const reviewSelectedQna = async (approved) => {
@@ -493,6 +494,7 @@ export default function Applications() {
 
   // 折叠某日期分组
   const toggleAppDate = (d) => setExpandedAppDates((s) => { const n = new Set(s); n.has(d) ? n.delete(d) : n.add(d); return n; });
+  // 课程审核日期分组默认展开，expandedAppDates 存的是「已收起的日期」
 
   const reviewApp = async (id, approved, periodType) => {
     try {
@@ -788,7 +790,7 @@ export default function Applications() {
           <div className="card">
             <div className="card-head">
               <div className="toolbar" style={{ marginBottom: 0 }}>
-                <button className={`btn sm ${listMode === 'pending' ? 'primary' : ''}`} onClick={() => { setListMode('pending'); clearSelection(); loadQna({ status: '', period_type: '', grade: '', date: '' }); }}>待处理</button>
+                <button className={`btn sm ${listMode === 'pending' ? 'primary' : ''}`} onClick={() => { setListMode('pending'); clearSelection(); loadQna({ status: '', period_type: '', grade: '', date: '' }); }}>待处理{qnaList.filter((q) => q.status === 'pending' || q.status === 'grade_approved').length > 0 && <span className="tab-badge">{qnaList.filter((q) => q.status === 'pending' || q.status === 'grade_approved').length}</span>}</button>
                 <button className={`btn sm ${listMode === 'history' ? 'primary' : ''}`} onClick={() => { setListMode('history'); clearSelection(); loadQna({ status: '', period_type: '', grade: '', date: '' }); }}>历史记录</button>
                 {listMode === 'pending' && <button className="btn sm primary" onClick={reviewAllQna}>一键审核</button>}
               </div>
@@ -844,30 +846,32 @@ export default function Applications() {
                         {q.grade_reviewed_by_name && <div className="muted" style={{ fontSize: 11 }}>一审：{q.grade_reviewed_by_name}</div>}
                       </td>
                       <td>
-                        <div className="row-actions">
-                          <button className="btn sm" onClick={() => setOpenActionId(openActionId === q.id ? null : q.id)}>操作</button>
-                          {openActionId === q.id && (
-                            <div className="row-actions-menu">
-                              {isAdmin && listMode === 'pending' && q.status !== 'withdrawn' && (
-                                <button className="btn sm" onClick={() => { setOpenActionId(null); openQnaModal(q); }}>编辑</button>
-                              )}
-                              {listMode === 'pending' && isGradeLeader && !isAdmin && q.status === 'pending' && (
-                                <button className="btn sm primary" onClick={() => { setOpenActionId(null); reviewQna(q.id, true); }}>一审通过</button>
-                              )}
-                              {listMode === 'pending' && isAdmin && (q.status === 'pending' || q.status === 'grade_approved') && (
-                                <button className="btn sm primary" onClick={() => { setOpenActionId(null); reviewQna(q.id, true); }}>终审通过</button>
-                              )}
-                              {listMode === 'pending' && (q.status === 'pending' || q.status === 'grade_approved') && (
-                                <button className="btn sm danger" onClick={() => { setOpenActionId(null); reviewQna(q.id, false); }}>驳回</button>
-                              )}
-                              {isAdmin && q.status === 'approved' && (
-                                <button className="btn sm danger" onClick={() => { setOpenActionId(null); withdrawQna(q.id); }}>撤回</button>
-                              )}
-                              {isAdmin && (
-                                <button className="btn sm danger" onClick={() => { setOpenActionId(null); deleteQna(q.id); }}>删除</button>
-                              )}
-                            </div>
+                        <div className="toolbar" style={{ marginBottom: 0, gap: 4 }}>
+                          {listMode === 'pending' && isGradeLeader && !isAdmin && q.status === 'pending' && (
+                            <button className="btn xs primary" onClick={() => reviewQna(q.id, true)}>一审通过</button>
                           )}
+                          {listMode === 'pending' && isAdmin && (q.status === 'pending' || q.status === 'grade_approved') && (
+                            <button className="btn xs primary" onClick={() => reviewQna(q.id, true)}>{q.status === 'grade_approved' ? '终审通过' : '通过'}</button>
+                          )}
+                          {listMode === 'pending' && (q.status === 'pending' || q.status === 'grade_approved') && (
+                            <button className="btn xs danger" onClick={() => reviewQna(q.id, false)}>驳回</button>
+                          )}
+                          <div className="row-actions">
+                            <button className="btn xs" onClick={() => setOpenActionId(openActionId === q.id ? null : q.id)}>更多</button>
+                            {openActionId === q.id && (
+                              <div className="row-actions-menu">
+                                {isAdmin && listMode === 'pending' && q.status !== 'withdrawn' && (
+                                  <button className="btn sm" onClick={() => { setOpenActionId(null); openQnaModal(q); }}>编辑</button>
+                                )}
+                                {isAdmin && q.status === 'approved' && (
+                                  <button className="btn sm danger" onClick={() => { setOpenActionId(null); withdrawQna(q.id); }}>撤回</button>
+                                )}
+                                {isAdmin && (
+                                  <button className="btn sm danger" onClick={() => { setOpenActionId(null); deleteQna(q.id); }}>删除</button>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </td>
                     </tr>
@@ -882,7 +886,7 @@ export default function Applications() {
                       const dayItems = visible.filter((q) => dateOf(q) === d);
                       // 日内按类型分组
                       const typeOrder = [...new Set(dayItems.map((q) => q.period_type))].sort((a, b) => a.localeCompare(b, 'zh'));
-                      const open = expandedDates.has(d);
+                      const open = !expandedDates.has(d);
                       const dayReviewable = dayItems.filter(canReviewTarget);
                       const dayHeader = (
                         <tr key={`d-${d}`} className="date-group-row">
@@ -968,7 +972,7 @@ export default function Applications() {
                     <td>{t.deadline || '-'}</td>
                     <td>
                       <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
-                        <button className="btn sm" onClick={() => openApps(t)}>审核</button>
+                        <button className="btn sm" onClick={() => openApps(t)}>审核{t.pending_count > 0 && <span className="tab-badge">{t.pending_count}</span>}</button>
                         <button className="btn sm" onClick={() => openLinkModal(t)}>分享</button>
                         <button className="btn sm" onClick={() => openTaskModal(t)}>编辑</button>
                         <button className="btn sm danger" onClick={() => deleteTask(t)}>删除</button>
@@ -1074,7 +1078,7 @@ export default function Applications() {
 
                 return dates.flatMap((d) => {
                   const dayItems = visible.filter((x) => dateOf(x) === d);
-                  const open = expandedAppDates.has(d);
+                  const open = !expandedAppDates.has(d);
                   return [
                     <tr key={`d-${d}`} className="app-date-row" onClick={() => toggleAppDate(d)}>
                       <td colSpan={6}>

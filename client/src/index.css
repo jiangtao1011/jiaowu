@@ -2492,3 +2492,12 @@ label.check input { width: auto; margin: 0; cursor: pointer; }
 
 .agent-input-bar { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); background: var(--card); }
 .agent-input-bar input { flex: 1; }
+
+/* 审核 tab 待审角标 */
+.tab-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px;
+  border-radius: 999px; background: var(--danger); color: #fff;
+  font-size: 11px; font-weight: 700; line-height: 1;
+}
+.btn.primary .tab-badge { background: rgba(255,255,255,0.25); }
