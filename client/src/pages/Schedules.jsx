@@ -136,18 +136,56 @@ function PrintScheduleSheet({ title, gridRows }) {
 }
 
 // 总课表打印版式：多班连续打印，每班一页。blocks = [{ classId, title, gridRows }]
-function PrintAllSchedulesSheet({ title, blocks }) {
+function PrintAllSchedulesSheet({ title, days, grades, maxPeriod }) {
+  const periods = Array.from({ length: maxPeriod }, (_, i) => i + 1);
+  // 某班级某天某节次的课
+  const cellAt = (rs, d, p) => rs.filter((r) => r.period_no === p && r.day_of_week === d);
   return (
     <div className="print-sheet print-sheet-all">
       <div className="ps-head">
         <h1 className="ps-title">{title}</h1>
         <div className="ps-sub">课程中心 · 教务管理</div>
       </div>
-      <div className="ps-meta">打印日期：{todayStr()} · 共 {blocks.length} 个班</div>
-      {blocks.map((b) => (
-        <div key={b.classId} className="ps-class-block">
-          <div className="ps-class-title">{b.title}</div>
-          <PrintGrid gridRows={b.gridRows} />
+      <div className="ps-meta">打印日期：{todayStr()} · 共 {days.length} 天</div>
+      {days.map(({ day, label }) => (
+        <div key={day} className="ps-day-block">
+          <div className="ps-day-title">{label}</div>
+          {grades.map(({ grade, classes: gcls }) => (
+            <div key={grade} className="ps-grade-block">
+              <div className="ps-grade-title">{grade}</div>
+              <table className="ps-table ps-sched ps-sched-days">
+                <thead>
+                  <tr>
+                    <th style={{ width: 90 }}>班级</th>
+                    {periods.map((p) => <th key={p}>第{p}节</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {gcls.map(({ ac, rs }) => (
+                    <tr key={ac.id}>
+                      <th className="ps-class-cell">{ac.name}</th>
+                      {periods.map((p) => {
+                        const cells = cellAt(rs, day, p);
+                        return (
+                          <td key={p} className={cells.length === 0 ? 'ps-empty' : ''}>
+                            {cells.length === 0 ? null : cells.map((r) => {
+                              const layer = (r.form === '分层' || r.form === '走班分层') ? layerToken(r.class_name).replace('层', '') : '';
+                              return (
+                                <div key={r.id} className="ps-course">
+                                  <span className="subj">{baseSubject(r.subject)}{layer}</span>
+                                  <span className="teach">{r.teacher_name}</span>
+                                </div>
+                              );
+                            })}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
         </div>
       ))}
     </div>
@@ -809,7 +847,7 @@ export default function Schedules() {
     );
   };
 
-  // 打印总课表：忽略单班下钻（classId），按年级/时段/快照筛选重新拉取全量课表，每班一块连续打印。
+  // 打印总课表：每天一页，页内按年级分区列出所有班级当天的课（行=班级，列=节次），防止溢出。
   const openPrintAllSchedules = async () => {
     try {
       const params = {};
@@ -821,12 +859,29 @@ export default function Schedules() {
         .filter((c) => c.type === '行政班' && (!grade || c.grade === grade))
         .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh', { numeric: true }));
       if (adminClasses.length === 0) return toast.error('当前筛选下没有行政班可打印');
-      const blocks = adminClasses
-        .map((ac) => ({ classId: ac.id, title: `${ac.name}${ac.grade ? ' · ' + ac.grade : ''}`, gridRows: all.filter((r) => adminIdsOf(r).includes(ac.id)) }))
-        .filter((b) => b.gridRows.length > 0);
-      if (blocks.length === 0) return toast.error('当前筛选下没有可打印的课程');
+
+      // 每个行政班 → 其当天的课（按星期、节次归位）
+      const classRows = adminClasses.map((ac) => {
+        const rs = all.filter((r) => adminIdsOf(r).includes(ac.id));
+        return { ac, rs };
+      });
+      // 按年级分组
+      const gradeOrder = [...new Set(adminClasses.map((c) => c.grade).filter(Boolean))].sort();
+      const grades = gradeOrder
+        .filter((g) => classRows.some((x) => x.ac.grade === g))
+        .map((g) => ({
+          grade: g,
+          classes: classRows.filter((x) => x.ac.grade === g),
+        }));
+
+      // 每天一页
+      const days = [1, 2, 3, 4, 5, 6, 7]
+        .filter((d) => all.some((r) => r.day_of_week === d))
+        .map((d) => ({ day: d, label: DAYS[d - 1] }));
+
+      if (days.length === 0) return toast.error('当前筛选下没有可打印的课程');
       const scope = [grade || '全部年级', term ? `时段·${term}` : '', asOf ? `快照·${asOf}` : ''].filter(Boolean).join(' · ');
-      setPrintAllSchedules({ title: `总课表${scope ? '（' + scope + '）' : ''}`, blocks });
+      setPrintAllSchedules({ title: `总课表${scope ? '（' + scope + '）' : ''}`, days, grades, maxPeriod: Math.max(1, ...all.map((r) => r.period_no)) });
     } catch (e) {
       toast.error(errMsg(e));
     }
@@ -1326,7 +1381,7 @@ export default function Schedules() {
                 <button className="btn ghost sm" onClick={() => setPrintAllSchedules(null)}>关闭</button>
               </div>
             </div>
-            <PrintAllSchedulesSheet title={printAllSchedules.title} blocks={printAllSchedules.blocks} />
+            <PrintAllSchedulesSheet title={printAllSchedules.title} days={printAllSchedules.days} grades={printAllSchedules.grades} maxPeriod={printAllSchedules.maxPeriod} />
           </div>
         </div>
       )}

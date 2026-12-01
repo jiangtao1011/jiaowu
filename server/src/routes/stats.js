@@ -398,7 +398,7 @@ router.post('/instance/:id/restore', roleRequired(...CLERK_ROLES), (req, res) =>
 // 取区间内上课记录（含教师名与课酬标准），可按 term / teacher_id 过滤。
 // includeCancelled=true 时保留已停课记录（含代课双方），供财务明细/对账看全貌；默认 false 仅计酬记录。
 // parent_teacher_name：代课记录回链原教师（parent_id -> 原记录 -> 原 teacher），用于追溯「这笔课被谁代了」。
-function queryRows(from_date, to_date, term, teacher_id, includeCancelled = false) {
+export function queryRows(from_date, to_date, term, teacher_id, includeCancelled = false) {
   let sql = `
     SELECT li.*, t.name AS teacher_name, t.pay_standard, c.name AS class_name, c.grade AS class_grade,
            c.is_virtual AS class_is_virtual,
@@ -426,7 +426,7 @@ const NON_REGULAR_TERMS = ['夏令营', '冬令营', '全员夏令营', '全员�
 // 把区间内上课记录聚合成「财务口径」：钱 = 按次计酬类型金额 + 非规时段金额；正课/折算类型只出折算课时不计钱。
 // 返回 { teachers, coefColumns, typeColumns, termColumns, totals }，供财务汇总表与勾稽校验共用。
 // rows 来自 queryRows（含 pay_standard / parent_teacher_name），cancelled 记录默认跳过（单独统计）。
-function buildFinancial(rows, ctx) {
+export function buildFinancial(rows, ctx) {
   const coefColumns = [...ctx.periodTypeCoefs.keys()]; // 折算类型（早自习等）
   const typeColumns = [...ctx.periodTypePays.keys()];  // 按次计酬类型
   const termColumns = NON_REGULAR_TERMS;

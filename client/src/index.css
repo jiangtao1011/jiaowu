@@ -1183,7 +1183,29 @@ a.stat-card:hover { border-color: var(--primary-300); color: var(--text); }
 .print-sheet-all { font-size: 12px; }
 .ps-class-block { margin-top: 18px; }
 .ps-class-title { font-size: 15px; font-weight: 700; margin: 0 0 8px; letter-spacing: 0.04em; }
+
+/* 总课表：每天一页，页内按年级分区（行=班级，列=节次） */
+.ps-day-block { margin-top: 16px; }
+.ps-day-title { font-size: 17px; font-weight: 700; text-align: center; margin: 0 0 10px; padding: 6px; border: 1.5px solid #000; border-radius: 4px; }
+.ps-grade-block { margin-bottom: 14px; }
+.ps-grade-title { font-size: 13px; font-weight: 700; color: #444; margin: 0 0 5px; padding-left: 2px; }
+
+/* 固定表格布局：列宽均匀，不受内容长短影响，保证每天/每班排列整齐 */
+.ps-sched-days { table-layout: fixed; }
+.ps-sched-days th.ps-class-cell { font-size: 12px; padding: 6px 8px; text-align: left; width: 92px; vertical-align: middle; }
+.ps-sched-days thead th { text-align: center; padding: 7px 4px; font-size: 12px; }
+.ps-sched-days td { padding: 5px 4px; font-size: 11px; line-height: 1.35; text-align: center; vertical-align: middle; overflow-wrap: anywhere; word-break: break-all; }
+.ps-sched-days .ps-course { display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.ps-sched-days .ps-course .subj { font-weight: 600; font-size: 12px; }
+.ps-sched-days .ps-course .teach { color: #444; font-size: 10px; margin-left: 0; line-height: 1.25; }
+.ps-sched-days td.ps-empty { background: #fbfbfb; }
+
 @media print {
+  .ps-day-block { page-break-after: always; break-after: page; }
+  .ps-day-block:last-child { page-break-after: auto; break-after: auto; }
+  .ps-day-title { page-break-after: avoid; break-after: avoid; }
+  .ps-grade-block { page-break-inside: avoid; break-inside: avoid; }
+  .ps-grade-title { page-break-after: avoid; break-after: avoid; }
   .ps-class-block { page-break-after: always; break-after: page; }
   .ps-class-block:last-child { page-break-after: auto; break-after: auto; }
   .ps-class-title { page-break-after: avoid; break-after: avoid; }
@@ -2423,3 +2445,50 @@ a.kpi-link:hover .kpi-card { border-color: var(--primary-300); }
 tr.row-selected td { background: var(--primary-050, #f0f7f5); }
 label.check { display: inline-flex; align-items: center; margin: 0; cursor: pointer; }
 label.check input { width: auto; margin: 0; cursor: pointer; }
+
+/* ============ AI 助手 ============ */
+.agent-card { display: flex; flex-direction: column; min-height: 480px; padding: 0; overflow: hidden; }
+.agent-list { flex: 1; overflow-y: auto; padding: 20px; }
+.agent-welcome { text-align: center; padding: 40px 20px; }
+.agent-welcome-ico {
+  width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 14px;
+  background: var(--primary); color: #fff; font-weight: 700; font-size: 22px;
+  display: flex; align-items: center; justify-content: center;
+}
+.agent-welcome-title { font-size: 17px; font-weight: 600; color: var(--text); }
+.agent-welcome-sub { font-size: 13px; color: var(--muted); margin: 6px 0 18px; }
+.agent-examples { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.agent-example {
+  border: 1px solid var(--border); background: var(--card); color: var(--text-soft);
+  border-radius: 999px; padding: 7px 14px; font-size: 13px; cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
+}
+.agent-example:hover { border-color: var(--primary); color: var(--primary); }
+
+.agent-msg { display: flex; margin-bottom: 12px; }
+.agent-msg.user { justify-content: flex-end; }
+.agent-msg.assistant { justify-content: flex-start; }
+.agent-bubble {
+  max-width: 70%; padding: 10px 14px; border-radius: 14px; font-size: 14px; line-height: 1.55;
+}
+.agent-bubble.user { background: var(--primary); color: #fff; border-bottom-right-radius: 4px; }
+.agent-bubble.assistant { background: var(--bg); color: var(--text); border-bottom-left-radius: 4px; }
+.agent-bubble.assistant.error { background: var(--danger-soft); color: var(--danger); }
+.agent-bubble.typing { opacity: 0.6; }
+
+.agent-material { flex: 1; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: var(--card); }
+.agent-material-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.agent-material-title { font-size: 14px; font-weight: 600; color: var(--text); }
+.agent-material-body { padding: 12px 14px; overflow-x: auto; }
+
+.mat-html table.mat-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.mat-html .mat-table th, .mat-html .mat-table td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+.mat-html .mat-table th { background: var(--bg); font-weight: 600; white-space: nowrap; }
+.mat-html .mat-table td { font-variant-numeric: tabular-nums; }
+.mat-html h3 { margin: 0 0 12px; font-size: 15px; }
+.mat-html h4 { margin: 14px 0 6px; font-size: 13.5px; }
+.mat-html .mat-day { margin-bottom: 18px; }
+.mat-html .mat-day-title { font-size: 14px; font-weight: 700; text-align: center; padding: 6px; border: 1px solid var(--border); border-radius: 6px; margin: 0 0 10px; }
+
+.agent-input-bar { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); background: var(--card); }
+.agent-input-bar input { flex: 1; }

@@ -19,6 +19,7 @@ const GROUPS = [
     items: [
       { to: '/stats', label: '统计中心' },
       { to: '/assessment', label: '教学业绩' },
+      { to: '/assistant', label: 'AI 助手', hideReadonly: true },
       { to: '/notices', label: '通知' },
       { to: '/uploads', label: '教学计划上传', hideReadonly: true },
     ],
