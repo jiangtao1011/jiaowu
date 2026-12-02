@@ -21,6 +21,7 @@ import dashboardRoutes from './routes/dashboard.js';
 import assessmentRoutes from './routes/assessment.js';
 import dutyRoutes from './routes/duty.js';
 import agentRoutes from './routes/agent.js';
+import correctionRoutes from './routes/correction.js';
 import adminRoutes from './routes/admin.js';
 import datacenterRoutes from './routes/datacenter.js';
 
@@ -57,6 +58,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/assessment', assessmentRoutes);
 app.use('/api/duty', dutyRoutes);
 app.use('/api/agent', agentRoutes);
+app.use('/api/corrections', correctionRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/datacenter', datacenterRoutes);
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import api, { errMsg } from '../api.js';
 import { useToast } from '../components/feedback.jsx';
+import { DIRECTOR_ROLES, CLERK_ROLES } from '../roles.js';
 
 const TERMS = ['常规', '夏令营', '冬令营', '全员夏令营', '全员冬令营', '节假补课'];
 const CAL_TYPES = ['上课', '放假', '停课', '补课', '调课'];
@@ -32,7 +33,7 @@ function Pagination({ page, total, pageSize = PAGE_SIZE, onPage }) {
 
 export default function Stats() {
   const toast = useToast();
-  const [tab, setTab] = useState('payroll'); // payroll | config | other
+  const [tab, setTab] = useState('payroll'); // payroll | config | other | correction
   const [configOpen, setConfigOpen] = useState(false); // 配置目录弹窗
   const [cat, setCat] = useState(null); // 当前打开的配置分类：subject|band|typePay|typeCoef|gradePay
   const [edit, setEdit] = useState(null); // 条目编辑弹窗 { key, index, data }
@@ -40,6 +41,56 @@ export default function Stats() {
   const [changes, setChanges] = useState([]);
   const [coefs, setCoefs] = useState({ subjects: [], bands: [], periods: {} });
   const [error, setError] = useState('');
+
+  // 课务更正
+  const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
+  const canCorrect = DIRECTOR_ROLES.includes(user.role) || CLERK_ROLES.includes(user.role); // 管理员/教务主任/教务员可更正
+  const isTeacher = user.role === '教师';
+  const [corrections, setCorrections] = useState([]);
+  const [corrForm, setCorrForm] = useState({ source_type: 'qna', source_id: '', delta_count: '', delta_pay: '', reason: '', effective_date: '' });
+  const [corrShow, setCorrShow] = useState(false);
+  const [approvedRecords, setApprovedRecords] = useState([]); // 可选的已通过申报记录
+
+  const loadCorrections = async () => {
+    try { setCorrections((await api.get('/corrections')).data.data || []); } catch (e) { setError(errMsg(e)); }
+  };
+  // 加载可更正的已通过申报（第一版支持 qna 课时申报 + duty 值日）
+  const loadApprovedRecords = async () => {
+    try {
+      const q = await api.get('/applications', { params: { status: 'approved' } });
+      setApprovedRecords(q.data.data || []);
+    } catch { /* 忽略 */ }
+  };
+  useEffect(() => { if (canCorrect || isTeacher) { loadCorrections(); loadApprovedRecords(); } }, []);
+
+  const submitCorrection = async () => {
+    if (!corrForm.source_id) return toast.error('请选择要更正的原申报记录');
+    if (!corrForm.delta_count || Number(corrForm.delta_count) === 0) return toast.error('请填写节数差额（正数为补、负数为扣）');
+    if (!corrForm.reason.trim()) return toast.error('请填写更正原因');
+    if (!corrForm.effective_date) return toast.error('请选择生效日期');
+    try {
+      const r = await api.post('/corrections', {
+        source_type: 'qna',
+        source_id: Number(corrForm.source_id),
+        delta_count: Number(corrForm.delta_count),
+        delta_pay: Number(corrForm.delta_pay || 0),
+        reason: corrForm.reason.trim(),
+        effective_date: corrForm.effective_date,
+      });
+      toast.success(r.data.data.status === 'approved' ? '更正已生效' : '更正申请已提交');
+      setCorrShow(false);
+      setCorrForm({ source_type: 'qna', source_id: '', delta_count: '', delta_pay: '', reason: '', effective_date: '' });
+      loadCorrections();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  const reviewCorrection = async (id, approved) => {
+    try { await api.patch(`/corrections/${id}/review`, { approved }); toast.success(approved ? '已通过' : '已驳回'); loadCorrections(); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const withdrawCorrection = async (id) => {
+    if (!(await toast.confirm('确定撤销该更正？撤销后扣减的差额将还原。', { danger: true }))) return;
+    try { await api.delete(`/corrections/${id}`); toast.success('已撤销'); loadCorrections(); } catch (e) { toast.error(errMsg(e)); }
+  };
 
   // 口径：daily（按日，默认）| current（课表当前）| range（课表按时间段推算）
   const [mode, setMode] = useState('daily');
@@ -381,8 +432,99 @@ export default function Stats() {
       <div className="toolbar" style={{ marginBottom: 16 }}>
         <button className={`btn ${tab === 'payroll' ? 'primary' : ''}`} onClick={() => setTab('payroll')}>课酬统计</button>
         <button className={`btn ${tab === 'config' ? 'primary' : ''}`} onClick={() => setConfigOpen(true)}>统计配置</button>
+        {(canCorrect || isTeacher) && <button className={`btn ${tab === 'correction' ? 'primary' : ''}`} onClick={() => setTab('correction')}>课务更正</button>}
         <button className={`btn ${tab === 'other' ? 'primary' : ''}`} onClick={() => setTab('other')}>其它统计</button>
       </div>
+
+      {/* ==================== 课务更正 ==================== */}
+      {tab === 'correction' && (
+        <div className="card">
+          <div className="card-head">
+            <h3>课务更正</h3>
+            {canCorrect && <button className="btn primary sm" onClick={() => setCorrShow(true)}>+ 新建更正</button>}
+          </div>
+          <p className="muted" style={{ marginTop: 0 }}>
+            对已通过、已计酬的课务做更正（误报/错报），差额在「生效日期」所在周期单期抵扣；已归档周期不追溯。
+          </p>
+          {corrections.length === 0 ? (
+            <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>暂无更正记录</p>
+          ) : (
+            <table>
+              <thead><tr><th>教师</th><th>类型</th><th>节数差额</th><th>课酬差额</th><th>生效日期</th><th>原因</th><th>状态</th><th>操作</th></tr></thead>
+              <tbody>
+                {corrections.map((c) => (
+                  <tr key={c.id}>
+                    <td className="strong">{c.teacher_name || '-'}</td>
+                    <td><span className={`period-tag period-${c.period_type}`}>{c.period_type}</span></td>
+                    <td className="num">{c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count}</td>
+                    <td className="num">{c.delta_pay > 0 ? `+${c.delta_pay}` : c.delta_pay}</td>
+                    <td>{c.effective_date || '-'}</td>
+                    <td>{c.reason}</td>
+                    <td><span className={`badge ${c.status === 'approved' ? 'ok' : c.status === 'pending' ? 'warn' : c.status === 'rejected' ? 'danger' : 'neutral'}`}>{c.status === 'approved' ? '已生效' : c.status === 'pending' ? '待审核' : c.status === 'rejected' ? '已驳回' : '已撤销'}</span></td>
+                    <td>
+                      <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                        {canCorrect && c.status === 'pending' && (
+                          <>
+                            <button className="btn sm primary" onClick={() => reviewCorrection(c.id, true)}>通过</button>
+                            <button className="btn sm danger" onClick={() => reviewCorrection(c.id, false)}>驳回</button>
+                          </>
+                        )}
+                        {canCorrect && c.status === 'approved' && (
+                          <button className="btn sm danger" onClick={() => withdrawCorrection(c.id)}>撤销</button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {/* 新建更正弹窗 */}
+      {corrShow && (
+        <div className="modal-overlay" onClick={() => setCorrShow(false)}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>新建课务更正</h3>
+              <button className="btn ghost" onClick={() => setCorrShow(false)}>关闭</button>
+            </div>
+            <p className="muted" style={{ marginTop: 0 }}>选择要更正的原申报记录，填写差额（正数补、负数扣）与生效日期。</p>
+            <div className="form-grid">
+              <div className="form-row">
+                <label>原申报记录 *</label>
+                <select value={corrForm.source_id} onChange={(e) => setCorrForm({ ...corrForm, source_id: e.target.value })}>
+                  <option value="">请选择</option>
+                  {approvedRecords.map((r) => (
+                    <option key={r.id} value={r.id}>{r.teacher_name || '教师'} · {r.period_type} · {r.date || r.grade || ''}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-row">
+                <label>节数差额 *</label>
+                <input type="number" step="0.1" value={corrForm.delta_count} onChange={(e) => setCorrForm({ ...corrForm, delta_count: e.target.value })} placeholder="如 -1（扣1节）" />
+              </div>
+              <div className="form-row">
+                <label>课酬差额（选填）</label>
+                <input type="number" step="0.01" value={corrForm.delta_pay} onChange={(e) => setCorrForm({ ...corrForm, delta_pay: e.target.value })} placeholder="如 -30（扣30元）" />
+              </div>
+              <div className="form-row">
+                <label>生效日期 *</label>
+                <input type="date" value={corrForm.effective_date} onChange={(e) => setCorrForm({ ...corrForm, effective_date: e.target.value })} />
+              </div>
+              <div className="form-row" style={{ gridColumn: '1 / -1' }}>
+                <label>更正原因 *</label>
+                <input value={corrForm.reason} onChange={(e) => setCorrForm({ ...corrForm, reason: e.target.value })} placeholder="如 多报了1节" />
+              </div>
+            </div>
+            <div className="toolbar" style={{ justifyContent: 'flex-end', marginTop: 14, marginBottom: 0 }}>
+              <button className="btn" onClick={() => setCorrShow(false)}>取消</button>
+              <button className="btn primary" onClick={submitCorrection}>提交</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ==================== 课酬统计 ==================== */}
       {tab === 'payroll' && (

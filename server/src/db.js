@@ -472,6 +472,31 @@ CREATE TABLE IF NOT EXISTS duty_report_attachments (
 CREATE INDEX IF NOT EXISTS idx_duty_report_attachments_report ON duty_report_attachments(report_id);
 `);
 
+// ===== 课务更正（更正单）：误报/错报的已计酬课务，用「差额」在下一未归档周期单期抵扣 =====
+db.exec(`
+CREATE TABLE IF NOT EXISTS correction_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_type TEXT NOT NULL,        -- qna(课时申报) | course(课程申报) | duty(值日)
+  source_id INTEGER NOT NULL,       -- 原申报记录 id
+  teacher_id INTEGER NOT NULL,
+  period_type TEXT,                 -- 原类型（快照）
+  subject TEXT,
+  class_id INTEGER,
+  delta_count REAL NOT NULL DEFAULT 0, -- 节数差额（可为负）
+  delta_pay REAL NOT NULL DEFAULT 0,   -- 课酬差额（可为负）
+  reason TEXT NOT NULL,                -- 更正原因
+  effective_date TEXT,                 -- 生效日期（负数记录落在这天，单期抵扣）
+  status TEXT NOT NULL DEFAULT 'pending', -- pending(教师申请待审) | approved(已生效) | rejected
+  filled_by INTEGER REFERENCES users(id),
+  reviewed_by INTEGER REFERENCES users(id),
+  reviewed_at TEXT,
+  instance_id INTEGER,                 -- 生成的负数 lesson_instances id（撤销时联动删除）
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_correction_orders_teacher ON correction_orders(teacher_id);
+CREATE INDEX IF NOT EXISTS idx_correction_orders_status ON correction_orders(status);
+`);
+
 
 // 迁移：为旧库补充 schedules.term 列
 ensureColumn('schedules', 'term', "TEXT NOT NULL DEFAULT '常规'");
