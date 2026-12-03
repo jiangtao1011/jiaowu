@@ -474,6 +474,44 @@ CREATE INDEX IF NOT EXISTS idx_duty_report_attachments_report ON duty_report_att
 
 // ===== 课务更正（更正单）：对「原申报记录之外」的课务（某日某类的晚自习/答疑等）做差额更正，
 // 差额在「生效日期」所在周期单期抵扣。自由登记，不关联原申报记录。 =====
+
+// 迁移：correction_orders 从「关联原申报记录」（source_type/source_id）重构为「自由登记」（date/grade）。
+// 旧库的表无 grade/date 列，CREATE TABLE IF NOT EXISTS 不会补列，需重建并迁移数据：
+// source_type/source_id 丢弃；date 用 effective_date 兜底（旧结构无「被更正日期」）。
+{
+  const corrCols = db.prepare('PRAGMA table_info(correction_orders)').all();
+  if (corrCols.length > 0 && !corrCols.some((c) => c.name === 'grade')) {
+    db.exec(`
+      ALTER TABLE correction_orders RENAME TO correction_orders_old;
+      CREATE TABLE correction_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        teacher_id INTEGER NOT NULL,
+        period_type TEXT NOT NULL,
+        subject TEXT,
+        grade TEXT,
+        class_id INTEGER,
+        date TEXT NOT NULL,
+        delta_count REAL NOT NULL DEFAULT 0,
+        delta_pay REAL NOT NULL DEFAULT 0,
+        reason TEXT NOT NULL,
+        effective_date TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        filled_by INTEGER REFERENCES users(id),
+        reviewed_by INTEGER REFERENCES users(id),
+        reviewed_at TEXT,
+        instance_id INTEGER,
+        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+      );
+      INSERT INTO correction_orders (id, teacher_id, period_type, subject, grade, class_id, date, delta_count, delta_pay, reason, effective_date, status, filled_by, reviewed_by, reviewed_at, instance_id, created_at)
+        SELECT id, teacher_id, COALESCE(period_type, '晚自习'), subject, NULL, class_id,
+               COALESCE(effective_date, ''), delta_count, delta_pay, reason, COALESCE(effective_date, ''),
+               status, filled_by, reviewed_by, reviewed_at, instance_id, created_at
+        FROM correction_orders_old;
+      DROP TABLE correction_orders_old;
+    `);
+  }
+}
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS correction_orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
