@@ -48,7 +48,8 @@ export default function Stats() {
 
   // 课务更正
   const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
-  const canCorrect = DIRECTOR_ROLES.includes(user.role) || CLERK_ROLES.includes(user.role); // 管理员/教务主任/教务员可更正
+  const canApplyCorrection = DIRECTOR_ROLES.includes(user.role) || CLERK_ROLES.includes(user.role) || user.role === '教师'; // 可发起（新建）
+  const canReviewCorrection = DIRECTOR_ROLES.includes(user.role); // 可审核/撤销（仅 admin/教务主任）
   const isTeacher = user.role === '教师';
   const [corrections, setCorrections] = useState([]);
   const [corrForm, setCorrForm] = useState({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', class_id: '', date: '', direction: 'add', reason: '', effective_date: '' });
@@ -57,18 +58,20 @@ export default function Stats() {
   const loadCorrections = async () => {
     try { setCorrections((await api.get('/corrections')).data.data || []); } catch (e) { setError(errMsg(e)); }
   };
-  // 加载教师/班级/类型字典
+  // 加载教师/班级/类型字典/学科/年级
   const loadCorrOptions = async () => {
     try {
-      const [t, c, tp, tc] = await Promise.all([
+      const [t, c, tp, tc, cf] = await Promise.all([
         api.get('/teachers'), api.get('/classes'),
         api.get('/stats/type-pays'), api.get('/stats/type-coefficients'),
+        api.get('/schedules/coefficients'),
       ]);
       setTeachers(t.data.data || []); setClasses(c.data.data || []);
       setTypePays(tp.data.data || []); setTypeCoefs(tc.data.data || []);
+      setCoefs(cf.data.data || { subjects: [], bands: [], periods: {} });
     } catch { /* 忽略 */ }
   };
-  useEffect(() => { if (canCorrect || isTeacher) { loadCorrections(); loadCorrOptions(); } }, []);
+  useEffect(() => { if (canApplyCorrection) { loadCorrections(); loadCorrOptions(); } }, []);
 
   const submitCorrection = async () => {
     if (!corrForm.teacher_id) return toast.error('请选择教师');
@@ -76,7 +79,7 @@ export default function Stats() {
     if (!corrForm.date) return toast.error('请选择被更正的课务日期');
     if (!corrForm.reason.trim()) return toast.error('请填写更正原因');
     if (!corrForm.effective_date) return toast.error('请选择生效日期');
-    // 节数固定 1 节，方向决定正负；课酬差额留空由后端按单价自动算
+    // 节数固定 1 节，方向决定正负；课酬差额由后端按单价自动算
     const delta_count = corrForm.direction === 'add' ? 1 : -1;
     try {
       const r = await api.post('/corrections', {
@@ -472,7 +475,7 @@ export default function Stats() {
       <div className="toolbar" style={{ marginBottom: 16 }}>
         <button className={`btn ${tab === 'payroll' ? 'primary' : ''}`} onClick={() => setTab('payroll')}>课酬统计</button>
         <button className={`btn ${tab === 'config' ? 'primary' : ''}`} onClick={() => setConfigOpen(true)}>统计配置</button>
-        {(canCorrect || isTeacher) && <button className={`btn ${tab === 'correction' ? 'primary' : ''}`} onClick={() => setTab('correction')}>课务更正</button>}
+        {(canApplyCorrection) && <button className={`btn ${tab === 'correction' ? 'primary' : ''}`} onClick={() => setTab('correction')}>课务更正</button>}
         <button className={`btn ${tab === 'other' ? 'primary' : ''}`} onClick={() => setTab('other')}>其它统计</button>
       </div>
 
@@ -481,7 +484,7 @@ export default function Stats() {
         <div className="card">
           <div className="card-head">
             <h3>课务更正</h3>
-            {canCorrect && <button className="btn primary sm" onClick={() => setCorrShow(true)}>+ 新建更正</button>}
+            {canApplyCorrection && <button className="btn primary sm" onClick={() => setCorrShow(true)}>+ 新建更正</button>}
           </div>
           <p className="muted" style={{ marginTop: 0 }}>
             对「某日某类课务」做差额更正（误报/错报/漏记），差额在「生效日期」所在周期单期抵扣；已归档周期不追溯。
@@ -504,14 +507,17 @@ export default function Stats() {
                     <td><span className={`badge ${c.status === 'approved' ? 'ok' : c.status === 'pending' ? 'warn' : c.status === 'rejected' ? 'danger' : 'neutral'}`}>{c.status === 'approved' ? '已生效' : c.status === 'pending' ? '待审核' : c.status === 'rejected' ? '已驳回' : '已撤销'}</span></td>
                     <td>
                       <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
-                        {canCorrect && c.status === 'pending' && (
+                        {canReviewCorrection && c.status === 'pending' && (
                           <>
                             <button className="btn sm primary" onClick={() => reviewCorrection(c.id, true)}>通过</button>
                             <button className="btn sm danger" onClick={() => reviewCorrection(c.id, false)}>驳回</button>
                           </>
                         )}
-                        {canCorrect && c.status === 'approved' && (
+                        {canReviewCorrection && c.status === 'approved' && (
                           <button className="btn sm danger" onClick={() => withdrawCorrection(c.id)}>撤销</button>
+                        )}
+                        {isTeacher && c.status === 'pending' && c.filled_by === user.id && (
+                          <button className="btn sm danger" onClick={() => withdrawCorrection(c.id)}>撤回</button>
                         )}
                       </div>
                     </td>
@@ -535,10 +541,14 @@ export default function Stats() {
             <div className="form-grid">
               <div className="form-row">
                 <label>教师 *</label>
-                <select value={corrForm.teacher_id} onChange={(e) => setCorrForm({ ...corrForm, teacher_id: e.target.value })}>
-                  <option value="">请选择</option>
-                  {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-                </select>
+                {isTeacher ? (
+                  <input value={user.name || '本人'} disabled />
+                ) : (
+                  <select value={corrForm.teacher_id} onChange={(e) => setCorrForm({ ...corrForm, teacher_id: e.target.value })}>
+                    <option value="">请选择</option>
+                    {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                )}
               </div>
               <div className="form-row">
                 <label>课务类型 *</label>
@@ -568,6 +578,20 @@ export default function Stats() {
                 <select value={corrForm.class_id} onChange={(e) => setCorrForm({ ...corrForm, class_id: e.target.value })}>
                   <option value="">不指定</option>
                   {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              </div>
+              <div className="form-row">
+                <label>学科（选填，正课折算用）</label>
+                <select value={corrForm.subject} onChange={(e) => setCorrForm({ ...corrForm, subject: e.target.value })}>
+                  <option value="">不指定</option>
+                  {(coefs.subjects || []).map((s) => <option key={s.id ?? s.subject} value={s.subject}>{s.subject}</option>)}
+                </select>
+              </div>
+              <div className="form-row">
+                <label>年级（选填，按年级覆盖价用）</label>
+                <select value={corrForm.grade} onChange={(e) => setCorrForm({ ...corrForm, grade: e.target.value })}>
+                  <option value="">不指定</option>
+                  {[...new Set(classes.map((c) => c.grade).filter(Boolean))].sort().map((g) => <option key={g} value={g}>{g}</option>)}
                 </select>
               </div>
               <div className="form-row">

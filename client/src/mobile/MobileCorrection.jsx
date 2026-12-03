@@ -14,23 +14,27 @@ export default function MobileCorrection() {
   const [classes, setClasses] = useState([]);
   const [typePays, setTypePays] = useState([]);
   const [typeCoefs, setTypeCoefs] = useState([]);
-  const [form, setForm] = useState({ teacher_id: '', period_type: '晚自习', date: '', direction: 'add', reason: '', effective_date: '' });
+  const [subjects, setSubjects] = useState([]);
+  const [form, setForm] = useState({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', date: '', direction: 'add', reason: '', effective_date: '' });
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState('');
 
   const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
   const isAdmin = ['admin', '教务主任', '教务员'].includes(user.role);
+  const isTeacher = user.role === '教师';
 
   const load = async () => {
     try {
-      const [m, t, c, tp, tc] = await Promise.all([
+      const [m, t, c, tp, tc, cf] = await Promise.all([
         api.get('/corrections'),
         api.get('/teachers'), api.get('/classes'),
         api.get('/stats/type-pays'), api.get('/stats/type-coefficients'),
+        api.get('/schedules/coefficients'),
       ]);
       setMine(m.data.data || []);
       setTeachers(t.data.data || []); setClasses(c.data.data || []);
       setTypePays(tp.data.data || []); setTypeCoefs(tc.data.data || []);
+      setSubjects((cf.data.data && cf.data.data.subjects) || []);
       // 教师：默认选中自己
       if (!isAdmin && user.teacher_id) {
         setForm((f) => ({ ...f, teacher_id: String(user.teacher_id) }));
@@ -53,6 +57,8 @@ export default function MobileCorrection() {
       const r = await api.post('/corrections', {
         teacher_id: Number(tid),
         period_type: form.period_type,
+        subject: form.subject || undefined,
+        grade: form.grade || undefined,
         date: form.date,
         delta_count,
         reason: form.reason.trim(),
@@ -60,9 +66,14 @@ export default function MobileCorrection() {
       });
       toast.success(r.data.data.status === 'approved' ? '更正已生效' : '更正申请已提交');
       setShowForm(false);
-      setForm((f) => ({ ...f, period_type: '晚自习', date: '', direction: 'add', reason: '', effective_date: '' }));
+      setForm((f) => ({ ...f, period_type: '晚自习', subject: '', grade: '', date: '', direction: 'add', reason: '', effective_date: '' }));
       load();
     } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  const withdraw = async (c) => {
+    if (!(await toast.confirm('确定撤回这条待审核的更正？', { danger: true }))) return;
+    try { await api.delete(`/corrections/${c.id}`); toast.success('已撤回'); load(); } catch (e) { toast.error(errMsg(e)); }
   };
 
   return (
@@ -100,6 +111,20 @@ export default function MobileCorrection() {
             <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
           </div>
           <div className="mapply-field">
+            <label>学科（选填，正课折算用）</label>
+            <select className="mapply-select" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })}>
+              <option value="">不指定</option>
+              {subjects.map((s) => <option key={s.id ?? s.subject} value={s.subject}>{s.subject}</option>)}
+            </select>
+          </div>
+          <div className="mapply-field">
+            <label>年级（选填，按年级覆盖价用）</label>
+            <select className="mapply-select" value={form.grade} onChange={(e) => setForm({ ...form, grade: e.target.value })}>
+              <option value="">不指定</option>
+              {[...new Set(classes.map((c) => c.grade).filter(Boolean))].sort().map((g) => <option key={g} value={g}>{g}</option>)}
+            </select>
+          </div>
+          <div className="mapply-field">
             <label>更正方向</label>
             <div className="mapply-chips">
               <button type="button" className={`mapply-chip ${form.direction === 'add' ? 'on' : ''}`} onClick={() => setForm({ ...form, direction: 'add' })}>补 1 节</button>
@@ -131,7 +156,13 @@ export default function MobileCorrection() {
                     <div className="mitem-title">{c.period_type} · {c.date} · 差额 {c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count} 节</div>
                     <div className="mitem-sub">{c.reason} · 生效 {c.effective_date || '-'}</div>
                   </div>
-                  <div className="mitem-side"><span className={`badge ${STATUS_CLS[c.status]}`}>{STATUS[c.status]}</span></div>
+                  <div className="mitem-side">
+                    {isTeacher && c.status === 'pending' ? (
+                      <button className="mapply-back" style={{ fontSize: 12 }} onClick={() => withdraw(c)}>撤回</button>
+                    ) : (
+                      <span className={`badge ${STATUS_CLS[c.status]}`}>{STATUS[c.status]}</span>
+                    )}
+                  </div>
                 </div>
               ))
             )}
