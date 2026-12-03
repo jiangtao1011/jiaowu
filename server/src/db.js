@@ -669,6 +669,20 @@ db.prepare("UPDATE users SET role = '校长' WHERE role = '分管领导'").run()
 // 不再从第 1 节起递增——避免与正课第 1 节等冲突。幂等回填历史记录（仅 source IN qna/course 且 period_no>0 的置 0）。
 db.prepare("UPDATE lesson_instances SET period_no = 0 WHERE source IN ('qna','course') AND period_no > 0").run();
 
+// 迁移（2026-12-03）：历史通知正文里写死的图片绝对链接（早期用 IP 访问后台时按 window.location.origin 拼入）
+// 改回相对路径 /api/notices/images/N，让图片随当前访问的域名/IP 自适应，配置域名后分享到手机也能打开。
+// 幂等：改写成相对路径后不再含 http:// 前缀，不会重复匹配。
+{
+  const rows = db.prepare("SELECT id, content FROM notices WHERE content LIKE '%/api/notices/images/%'").all();
+  const upd = db.prepare('UPDATE notices SET content = ? WHERE id = ?');
+  let changed = 0;
+  for (const r of rows) {
+    const next = String(r.content).replace(/https?:\/\/[^\s)\]]*(\/api\/notices\/images\/\d+)/g, '$1');
+    if (next !== r.content) { upd.run(next, r.id); changed++; }
+  }
+  if (changed > 0) console.log(`已修正 ${changed} 条通知正文里的图片链接为相对路径`);
+}
+
 // 初始化系数表：课时系数、班额系数（仅常规时段使用）
 function seedIfEmpty(table, insert) {
   if (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n === 0) insert();

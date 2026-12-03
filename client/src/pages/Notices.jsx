@@ -55,9 +55,9 @@ export default function Notices() {
     try {
       const r = await api.post('/notices/images', fd);
       const url = r.data.data.url;
-      // 用相对路径，前端经 vite proxy 访问；分享落地页直接用绝对地址拼 origin
-      const full = url.startsWith('http') ? url : `${window.location.origin}${url}`;
-      insertMd({ label: '图片', insert: () => `\n![图片](${full})\n` });
+      // 存相对路径（/api/notices/images/N），让图片随当前访问的域名/IP 自适应，
+      // 避免写死 IP 导致配置域名后分享到手机打不开。
+      insertMd({ label: '图片', insert: () => `\n![图片](${url})\n` });
       toast.success('图片已插入正文');
     } catch (e) { toast.error(errMsg(e)); }
   };
