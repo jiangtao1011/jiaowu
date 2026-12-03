@@ -13,6 +13,28 @@ const EXAMPLES = [
   '写一份本月课酬情况说明',
 ];
 
+const pad = (n) => String(n).padStart(2, '0');
+const todayStr = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+// 生成内容打印版式：HTML 材料或 Markdown 报告，复用全局 .print-sheet 打印隔离
+function PrintAgentSheet({ title, html, markdown }) {
+  return (
+    <div className="print-sheet print-agent">
+      <div className="ps-head">
+        <h1 className="ps-title">{title || 'AI 生成内容'}</h1>
+        <div className="ps-sub">教务管理 · AI 助手</div>
+      </div>
+      <div className="ps-meta">打印日期：{todayStr()}</div>
+      {html
+        ? <div className="mat-html" dangerouslySetInnerHTML={{ __html: html }} />
+        : <div className="md-preview"><ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{markdown || ''}</ReactMarkdown></div>}
+    </div>
+  );
+}
+
 export default function Assistant() {
   const toast = useToast();
   const [messages, setMessages] = useState(() => {
@@ -24,6 +46,7 @@ export default function Assistant() {
   const [showConfig, setShowConfig] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [context, setContext] = useState(() => localStorage.getItem('edu_agent_context') || '');
+  const [printMsg, setPrintMsg] = useState(null); // 待打印的消息 { title, html | markdown }
   const listRef = useRef(null);
 
   const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
@@ -97,6 +120,12 @@ export default function Assistant() {
     } catch (e) { toast.error(errMsg(e)); }
   };
 
+  // 打印生成的材料（HTML）或报告（Markdown）
+  const printMsgItem = (msg) => {
+    if (msg.material) setPrintMsg({ title: msg.material.title, html: msg.material.html });
+    else if (msg.report) setPrintMsg({ title: msg.report.title, markdown: msg.report.text });
+  };
+
   const saveKey = async () => {
     if (!apiKey.trim()) return toast.error('请输入 API Key');
     try {
@@ -137,7 +166,10 @@ export default function Assistant() {
                 <div className="agent-material">
                   <div className="agent-material-head">
                     <span className="agent-material-title">{m.material.title}</span>
-                    {m.material.download_token && <button className="btn sm primary" onClick={() => download(m)}>下载 Excel</button>}
+                    <div className="toolbar" style={{ marginBottom: 0, gap: 8 }}>
+                      <button className="btn sm" onClick={() => printMsgItem(m)}>打印</button>
+                      {m.material.download_token && <button className="btn sm primary" onClick={() => download(m)}>下载 Excel</button>}
+                    </div>
                   </div>
                   <div className="agent-material-body mat-html" dangerouslySetInnerHTML={{ __html: m.material.html }} />
                 </div>
@@ -145,6 +177,9 @@ export default function Assistant() {
                 <div className="agent-material agent-report">
                   <div className="agent-material-head">
                     <span className="agent-material-title">{m.report.title}</span>
+                    <div className="toolbar" style={{ marginBottom: 0, gap: 8 }}>
+                      <button className="btn sm" onClick={() => printMsgItem(m)}>打印</button>
+                    </div>
                   </div>
                   <div className="agent-material-body md-preview">
                     <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{m.report.text}</ReactMarkdown>
@@ -206,6 +241,21 @@ export default function Assistant() {
               <button className="btn" onClick={() => setShowConfig(false)}>取消</button>
               <button className="btn primary" onClick={saveKey}>保存</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {printMsg && (
+        <div className="modal-overlay" onClick={() => setPrintMsg(null)}>
+          <div className="modal" style={{ maxWidth: 820 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head no-print">
+              <h3>打印</h3>
+              <div className="toolbar" style={{ marginBottom: 0, gap: 8 }}>
+                <button className="btn primary sm" onClick={() => window.print()}>打印</button>
+                <button className="btn ghost sm" onClick={() => setPrintMsg(null)}>关闭</button>
+              </div>
+            </div>
+            <PrintAgentSheet title={printMsg.title} html={printMsg.html} markdown={printMsg.markdown} />
           </div>
         </div>
       )}
