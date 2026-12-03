@@ -19,6 +19,7 @@ const TABS = [
   { key: 'browse', label: '数据浏览' },
   { key: 'backup', label: '备份与恢复' },
   { key: 'maintain', label: '维护' },
+  { key: 'settings', label: '系统设置' },
 ];
 
 export default function Admin() {
@@ -44,6 +45,7 @@ export default function Admin() {
       {tab === 'browse' && <Browse />}
       {tab === 'backup' && <Backup toast={toast} />}
       {tab === 'maintain' && <Maintain toast={toast} />}
+      {tab === 'settings' && <Settings toast={toast} />}
     </div>
   );
 }
@@ -364,6 +366,67 @@ function Maintain({ toast }) {
 
       <div className="hint" style={{ marginTop: 12 }}>
         完整性检查为只读操作，不锁写；压缩整理会短暂占用数据库，建议在业务空闲时执行。
+      </div>
+    </div>
+  );
+}
+
+// ===== 系统设置 =====
+function Settings({ toast }) {
+  const [domain, setDomain] = useState('');
+  const [saved, setSaved] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = async () => {
+    try {
+      const r = await api.get('/admin/domain');
+      const d = r.data.data.domain || '';
+      setDomain(d);
+      setSaved(d);
+    } catch (e) { setError(errMsg(e)); }
+  };
+  useEffect(() => { load(); }, []);
+
+  const save = async () => {
+    setError('');
+    try {
+      const r = await api.put('/admin/domain', { domain });
+      const d = r.data.data.domain || '';
+      setDomain(d);
+      setSaved(d);
+      toast.success(d ? '站点域名已保存，新生成的分享链接将使用该域名' : '已清空，分享链接将自动使用当前访问地址');
+    } catch (e) { setError(errMsg(e)); }
+  };
+
+  return (
+    <div className="card" style={{ maxWidth: 720 }}>
+      <div className="card-head"><h3>站点域名</h3></div>
+
+      {error && <div className="alert error">{error}</div>}
+
+      <div className="form-row">
+        <label>站点域名（用于分享链接、二维码、扫码登录）</label>
+        <input
+          value={domain}
+          onChange={(e) => setDomain(e.target.value)}
+          placeholder="如 edu.example.com 或 https://edu.example.com（留空则自动使用当前访问地址）"
+        />
+        <div className="hint" style={{ marginTop: 8 }}>
+          设置后，通知分享链接、课程申报二维码、扫码登录等生成的外链都会用这个域名拼装，手机在校外也能打开。
+          仅填域名（不带 http）会自动补全；留空则回退到当前浏览器访问的地址。
+        </div>
+      </div>
+
+      {saved && saved !== domain && (
+        <div className="hint" style={{ marginBottom: 12 }}>
+          当前已保存的域名：{saved}
+        </div>
+      )}
+
+      <div className="toolbar" style={{ marginBottom: 0 }}>
+        <button className="btn primary" onClick={save} disabled={loading}>保存</button>
+        {domain && <button className="btn" onClick={() => setDomain('')}>清空</button>}
       </div>
     </div>
   );

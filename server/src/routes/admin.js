@@ -6,6 +6,7 @@ import multer from 'multer';
 import { DatabaseSync } from 'node:sqlite';
 import { db, logAudit, DB_PATH, DATA_DIR, UPLOAD_DIR } from '../db.js';
 import { authRequired, roleRequired } from '../auth.js';
+import { getDomainSetting } from '../share.js';
 
 const router = Router();
 
@@ -188,6 +189,30 @@ function pruneBackups() {
 router.get('/restore-pending', (req, res) => {
   const pending = fs.existsSync(path.join(DATA_DIR, 'edu.db.restore'));
   return res.json({ ok: true, data: { pending } });
+});
+
+// ===== 系统设置：站点域名 =====
+// 读取当前配置的站点域名（分享链接 / 二维码 / 扫码登录的基础地址）
+router.get('/domain', (req, res) => {
+  return res.json({ ok: true, data: { domain: getDomainSetting() } });
+});
+
+// 保存站点域名。规范化：允许留空（清除，回退到请求 Host）；非空时自动补 http(s):// 并去掉尾部斜杠。
+router.put('/domain', (req, res) => {
+  let raw = String(req.body?.domain || '').trim();
+  if (raw) {
+    if (!/^https?:\/\//i.test(raw)) raw = 'http://' + raw;
+    try {
+      const u = new URL(raw);
+      raw = u.origin.replace(/\/+$/, '');
+    } catch {
+      return res.status(400).json({ ok: false, error: '域名格式不正确，请输入如 edu.example.com 或 https://edu.example.com' });
+    }
+  }
+  db.prepare(`INSERT INTO app_settings (key, value) VALUES ('public_base_url', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now','localtime')`).run(raw);
+  logAudit(req.user.id, 'update_domain', 'app_settings', raw ? `站点域名设为 ${raw}` : '清空站点域名（回退到请求 Host）');
+  return res.json({ ok: true, data: { domain: raw } });
 });
 
 // ===== 维护操作 =====
