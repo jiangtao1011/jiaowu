@@ -1034,6 +1034,17 @@ a.stat-card:hover { border-color: var(--primary-300); color: var(--text); }
 .cfg-tile-count { font-size: 12px; color: var(--primary); font-weight: 600; }
 @media (max-width: 560px) { .cfg-grid { grid-template-columns: 1fr; } }
 
+/* 财务报表设置：明细表开关列表 */
+.cfg-sheet-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.cfg-sheet-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 14px; border-bottom: 1px solid var(--border);
+}
+.cfg-sheet-row:last-child { border-bottom: none; }
+.cfg-sheet-row:hover { background: var(--bg-subtle, #f7faf9); }
+.cfg-sheet-info { display: flex; align-items: center; gap: 8px; }
+.cfg-sheet-name { font-size: 13.5px; font-weight: 600; color: var(--text); }
+
 /* ============ 申报设置卡片（课时申报页） ============ */
 .apply-settings .apply-settings-head {
   display: flex; align-items: baseline; justify-content: space-between; gap: 12px;

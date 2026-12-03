@@ -472,21 +472,22 @@ CREATE TABLE IF NOT EXISTS duty_report_attachments (
 CREATE INDEX IF NOT EXISTS idx_duty_report_attachments_report ON duty_report_attachments(report_id);
 `);
 
-// ===== 课务更正（更正单）：误报/错报的已计酬课务，用「差额」在下一未归档周期单期抵扣 =====
+// ===== 课务更正（更正单）：对「原申报记录之外」的课务（某日某类的晚自习/答疑等）做差额更正，
+// 差额在「生效日期」所在周期单期抵扣。自由登记，不关联原申报记录。 =====
 db.exec(`
 CREATE TABLE IF NOT EXISTS correction_orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_type TEXT NOT NULL,        -- qna(课时申报) | course(课程申报) | duty(值日)
-  source_id INTEGER NOT NULL,       -- 原申报记录 id
   teacher_id INTEGER NOT NULL,
-  period_type TEXT,                 -- 原类型（快照）
-  subject TEXT,
-  class_id INTEGER,
-  delta_count REAL NOT NULL DEFAULT 0, -- 节数差额（可为负）
-  delta_pay REAL NOT NULL DEFAULT 0,   -- 课酬差额（可为负）
+  period_type TEXT NOT NULL,          -- 更正的类型：晚自习/答疑/晚练/早自习/正课等
+  subject TEXT,                       -- 学科（选填，用于折算类型）
+  grade TEXT,                         -- 年级（选填）
+  class_id INTEGER,                   -- 班级（选填，用于班额系数/年级单价）
+  date TEXT NOT NULL,                 -- 被更正的课务日期（YYYY-MM-DD）
+  delta_count REAL NOT NULL DEFAULT 0, -- 节数差额（正补负扣）
+  delta_pay REAL NOT NULL DEFAULT 0,   -- 课酬差额（正补负扣）
   reason TEXT NOT NULL,                -- 更正原因
-  effective_date TEXT,                 -- 生效日期（负数记录落在这天，单期抵扣）
-  status TEXT NOT NULL DEFAULT 'pending', -- pending(教师申请待审) | approved(已生效) | rejected
+  effective_date TEXT NOT NULL,        -- 生效日期（负数记录落在这天，单期抵扣）
+  status TEXT NOT NULL DEFAULT 'pending', -- pending(教师申请待审) | approved(已生效) | rejected | withdrawn
   filled_by INTEGER REFERENCES users(id),
   reviewed_by INTEGER REFERENCES users(id),
   reviewed_at TEXT,

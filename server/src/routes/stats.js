@@ -42,6 +42,102 @@ function fmtDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+// ===== 财务报表设置（app_settings key=financial_report_config，JSON）=====
+// 明细表开关（财务审核包内 16 张表，key 为 sheet 名）+ 抬头/签字栏默认姓名/口径说明页开关/备注。
+const FINANCIAL_SHEETS = [
+  { key: '00', name: '00_填写说明', label: '填写说明', fixed: true },
+  { key: '01', name: '01_基础名单与系数', label: '基础名单与系数', fixed: true },
+  { key: '02', name: '02_普通课时统计', label: '普通课时统计', fixed: true },
+  { key: '03', name: '03_早午晚', label: '早午晚（早读/午练/晚练）' },
+  { key: '04', name: '04_坐班答疑', label: '坐班答疑' },
+  { key: '05', name: '05_值日', label: '值日补贴' },
+  { key: '06', name: '06_周末补课', label: '周末补课' },
+  { key: '07', name: '07_监考课时', label: '监考课时' },
+  { key: '08', name: '08_私人定制', label: '私人定制' },
+  { key: '09', name: '09_竞赛培优', label: '竞赛培优' },
+  { key: '10', name: '10_课时汇总', label: '课时汇总', fixed: true },
+  { key: '11', name: '11_金额汇总', label: '金额汇总', fixed: true },
+  { key: '12', name: '12_财务汇总表', label: '财务汇总表', fixed: true },
+  { key: '13', name: '13_课酬明细', label: '课酬明细', fixed: true },
+  { key: '14', name: '14_勾稽校验', label: '勾稽校验', fixed: true },
+  { key: '15', name: '15_口径参数', label: '口径参数', fixed: true },
+  { key: '16', name: '16_课务更正', label: '课务更正' },
+];
+const FINANCIAL_SHEET_NAMES = new Set(FINANCIAL_SHEETS.map((s) => s.name));
+
+const DEFAULT_FINANCIAL_CONFIG = {
+  sheets: {},            // { '03_早午晚': false, ... } 关闭的明细表（仅记「关闭」项，缺省=开启）
+  header: '',            // 报表抬头 / 学校名称（如「XX 学校教务处」）
+  sign_maker: '',        // 制表人默认姓名
+  sign_reviewer: '',     // 审核人默认姓名
+  sign_finance: '',      // 财务复核默认姓名
+  sign_principal: '',    // 校长审批默认姓名
+  show_notes: true,      // 是否附「口径说明」页（财务汇总表）
+  remark: '',            // 追加到报表末尾的自定义说明文字
+};
+
+// 读取财务报表设置（合并默认值，容错解析）
+function loadFinancialConfig() {
+  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'financial_report_config'").get();
+  const cfg = { ...DEFAULT_FINANCIAL_CONFIG };
+  if (row?.value) {
+    try {
+      const p = JSON.parse(row.value);
+      if (p && typeof p === 'object') Object.assign(cfg, p);
+    } catch { /* 非法 JSON 回退默认 */ }
+  }
+  if (!cfg.sheets || typeof cfg.sheets !== 'object') cfg.sheets = {};
+  return cfg;
+}
+
+// 读设置（登录即可，教师端可能只需知晓，但写入需管理员）
+router.get('/financial-config', authRequired, (req, res) => {
+  const cfg = loadFinancialConfig();
+  return res.json({
+    ok: true,
+    data: {
+      ...cfg,
+      sheets: FINANCIAL_SHEETS.map((s) => ({
+        key: s.key, name: s.name, label: s.label, fixed: !!s.fixed,
+        enabled: s.fixed ? true : cfg.sheets[s.name] !== false,
+      })),
+    },
+  });
+});
+
+// 保存设置（教务主任/admin）
+router.put('/financial-config', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const body = req.body || {};
+  const cur = loadFinancialConfig();
+  const next = { ...cur };
+
+  if (body.sheets != null) {
+    // sheets：前端回传「{name: enabled}」或「[{name, enabled}]」，只接受合法表名
+    const enabledMap = {};
+    if (Array.isArray(body.sheets)) {
+      for (const it of body.sheets) if (it && FINANCIAL_SHEET_NAMES.has(it.name)) enabledMap[it.name] = it.enabled !== false;
+    } else if (typeof body.sheets === 'object') {
+      for (const [name, en] of Object.entries(body.sheets)) if (FINANCIAL_SHEET_NAMES.has(name)) enabledMap[name] = en !== false;
+    }
+    // 固定表强制开启
+    for (const s of FINANCIAL_SHEETS) if (s.fixed) enabledMap[s.name] = true;
+    next.sheets = enabledMap;
+  }
+  if (body.header !== undefined) next.header = String(body.header ?? '').trim();
+  if (body.sign_maker !== undefined) next.sign_maker = String(body.sign_maker ?? '').trim();
+  if (body.sign_reviewer !== undefined) next.sign_reviewer = String(body.sign_reviewer ?? '').trim();
+  if (body.sign_finance !== undefined) next.sign_finance = String(body.sign_finance ?? '').trim();
+  if (body.sign_principal !== undefined) next.sign_principal = String(body.sign_principal ?? '').trim();
+  if (body.show_notes !== undefined) next.show_notes = body.show_notes !== false;
+  if (body.remark !== undefined) next.remark = String(body.remark ?? '');
+
+  db.prepare(`INSERT INTO app_settings (key, value) VALUES ('financial_report_config', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now','localtime')`)
+    .run(JSON.stringify(next));
+  logAudit(req.user.id, 'update_financial_config', 'app_settings', '更新财务报表设置');
+  return res.json({ ok: true, data: { ...next, sheets: FINANCIAL_SHEETS.map((s) => ({ name: s.name, enabled: s.fixed ? true : next.sheets[s.name] !== false })) } });
+});
+
 // ===== 校历 =====
 
 // 列出校历，可按日期范围过滤
@@ -732,6 +828,7 @@ router.get('/financial-report', roleRequired(...RESULT_VIEW_ROLES), (req, res) =
   const ctx = loadContext();
   const rows = queryRows(from_date, to_date, term, teacher_id);
   const { teachers, coefColumns, typeColumns, termColumns, manualColumns, totals } = buildFinancial(rows, ctx);
+  const cfg = loadFinancialConfig();
 
   const round2 = (v) => Math.round((v || 0) * 100) / 100;
 
@@ -744,7 +841,10 @@ router.get('/financial-report', roleRequired(...RESULT_VIEW_ROLES), (req, res) =
     ...manualColumns.flatMap((t) => [`${t}手工课酬(元)`]),
     '折算课时合计', '课酬合计(元)', '备注',
   ];
-  const aoa = [header];
+  const aoa = [];
+  // 抬头/学校名称（设置后置于表首）
+  if (cfg.header) aoa.push([cfg.header]);
+  aoa.push(header);
   teachers.forEach((e, i) => {
     aoa.push([
       i + 1, e.teacher_name,
@@ -768,51 +868,64 @@ router.get('/financial-report', roleRequired(...RESULT_VIEW_ROLES), (req, res) =
     round2(totals.weighted_total), round2(totals.pay_total), '',
   ]);
 
-  // 签字确认栏
+  // 签字确认栏（姓名来自财务报表设置，空则留空手填）
   aoa.push([]);
   aoa.push([`统计区间：${from_date} ~ ${to_date}${term ? '（时段：' + term + '）' : ''}`]);
   aoa.push([]);
-  aoa.push(['制表人（教务员）：', '', '审核人（教务主任）：', '', '财务复核：', '', '校长审批：', '']);
+  aoa.push([
+    `制表人（教务员）：${cfg.sign_maker || ''}`, '',
+    `审核人（教务主任）：${cfg.sign_reviewer || ''}`, '',
+    `财务复核：${cfg.sign_finance || ''}`, '',
+    `校长审批：${cfg.sign_principal || ''}`, '',
+  ]);
+  // 自定义备注文字
+  if (cfg.remark) {
+    aoa.push([]);
+    aoa.push(['备注：']);
+    for (const line of cfg.remark.split('\n')) aoa.push([line]);
+  }
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
   ws['!cols'] = header.map((h) => ({ wch: Math.max(8, String(h).length * 2 + 2) }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, '财务汇总表');
 
-  // 口径说明 sheet：审核的前提是「按什么价算的」要白纸黑字
-  const notes = [
-    ['课酬财务汇总表 —— 统计口径说明'],
-    [],
-    [`统计区间：${from_date} ~ ${to_date}${term ? '（时段：' + term + '）' : ''}`],
-    [`生成时间：${localDateTime()}`],
-    [`生成人：${req.user?.name || req.user?.username || '-'}`],
-    [],
-    ['一、课酬（钱）口径'],
-    ['· 课酬合计 = 按次计酬类型金额 + 非规时段金额。'],
-    ['· 常规正课、折算类型（早自习等）只出「折算课时」，不计钱（供教学业绩考核用）。'],
-    [],
-    ['二、按次计酬类型（元 = 单价 × 节数）'],
-    ...typeColumns.map((t) => [`· ${t}：${ctx.periodTypePays.get(t) ?? 0} 元/节`]),
-    ...typeColumns.flatMap((t) => {
-      const gp = ctx.periodTypeGradePays.get(t);
-      return gp && gp.size ? [[`· ${t} 分年级：` + [...gp.entries()].map(([g, p]) => `${g}${p}元`).join('，')]] : [];
-    }),
-    [],
-    ['三、非规时段课酬（元 = 节数 × 教师课酬标准）'],
-    ['· 各教师课酬标准见「教师信息」模块的 pay_standard 字段（按时段分档）。'],
-    ['· 时段：' + termColumns.join(' / ')],
-    [],
-    ['四、折算课时系数（仅正课/折算类型，不计钱）'],
-    [`· 正课折算 = 节数 ×（学科系数 + 班额系数）。`],
-    ...coefColumns.map((t) => [`· ${t}折算 = 节数 × 折算系数(${ctx.periodTypeCoefs.get(t) ?? 0.5})。`]),
-    ['· 学科系数：' + [...ctx.subjCoef.entries()].map(([s, c]) => `${s}${c}`).join('，')],
-    ['· 班额分档系数：' + ctx.sizeBands.map((b) => `≥${b.min_size}人×${b.coefficient}`).join('，')],
-    [],
-    ['五、本表金额由系统按上述口径自动计算，财务审核以本表「课酬合计(元)」列为准。'],
-  ];
-  const ns = XLSX.utils.aoa_to_sheet(notes);
-  ns['!cols'] = [{ wch: 120 }];
-  XLSX.utils.book_append_sheet(wb, ns, '口径说明');
+  // 口径说明 sheet：审核的前提是「按什么价算的」要白纸黑字；可经设置关闭
+  if (cfg.show_notes !== false) {
+    const notes = [
+      ['课酬财务汇总表 —— 统计口径说明'],
+      [],
+      [`统计区间：${from_date} ~ ${to_date}${term ? '（时段：' + term + '）' : ''}`],
+      [`生成时间：${localDateTime()}`],
+      [`生成人：${req.user?.name || req.user?.username || '-'}`],
+      [],
+      ['一、课酬（钱）口径'],
+      ['· 课酬合计 = 按次计酬类型金额 + 非规时段金额。'],
+      ['· 常规正课、折算类型（早自习等）只出「折算课时」，不计钱（供教学业绩考核用）。'],
+      [],
+      ['二、按次计酬类型（元 = 单价 × 节数）'],
+      ...typeColumns.map((t) => [`· ${t}：${ctx.periodTypePays.get(t) ?? 0} 元/节`]),
+      ...typeColumns.flatMap((t) => {
+        const gp = ctx.periodTypeGradePays.get(t);
+        return gp && gp.size ? [[`· ${t} 分年级：` + [...gp.entries()].map(([g, p]) => `${g}${p}元`).join('，')]] : [];
+      }),
+      [],
+      ['三、非规时段课酬（元 = 节数 × 教师课酬标准）'],
+      ['· 各教师课酬标准见「教师信息」模块的 pay_standard 字段（按时段分档）。'],
+      ['· 时段：' + termColumns.join(' / ')],
+      [],
+      ['四、折算课时系数（仅正课/折算类型，不计钱）'],
+      [`· 正课折算 = 节数 ×（学科系数 + 班额系数）。`],
+      ...coefColumns.map((t) => [`· ${t}折算 = 节数 × 折算系数(${ctx.periodTypeCoefs.get(t) ?? 0.5})。`]),
+      ['· 学科系数：' + [...ctx.subjCoef.entries()].map(([s, c]) => `${s}${c}`).join('，')],
+      ['· 班额分档系数：' + ctx.sizeBands.map((b) => `≥${b.min_size}人×${b.coefficient}`).join('，')],
+      [],
+      ['五、本表金额由系统按上述口径自动计算，财务审核以本表「课酬合计(元)」列为准。'],
+    ];
+    const ns = XLSX.utils.aoa_to_sheet(notes);
+    ns['!cols'] = [{ wch: 120 }];
+    XLSX.utils.book_append_sheet(wb, ns, '口径说明');
+  }
 
   const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -1010,6 +1123,7 @@ router.get('/financial-pack', roleRequired(...RESULT_VIEW_ROLES), async (req, re
       rows, allRows, ctx, fin,
       fromDate: from_date, toDate: to_date, term: term || null,
       userName: req.user?.name || req.user?.username || '课程中心',
+      cfg: loadFinancialConfig(),
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`课酬课时统计_${from_date}_${to_date}.xlsx`)}`);

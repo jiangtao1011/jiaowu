@@ -42,44 +42,57 @@ export default function Stats() {
   const [coefs, setCoefs] = useState({ subjects: [], bands: [], periods: {} });
   const [error, setError] = useState('');
 
+  // 财务报表设置
+  const [finCfg, setFinCfg] = useState(null); // { header, sign_*, show_notes, remark, sheets: [{key,name,label,fixed,enabled}] }
+  const [finCfgOpen, setFinCfgOpen] = useState(false);
+
   // 课务更正
   const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
   const canCorrect = DIRECTOR_ROLES.includes(user.role) || CLERK_ROLES.includes(user.role); // 管理员/教务主任/教务员可更正
   const isTeacher = user.role === '教师';
   const [corrections, setCorrections] = useState([]);
-  const [corrForm, setCorrForm] = useState({ source_type: 'qna', source_id: '', delta_count: '', delta_pay: '', reason: '', effective_date: '' });
+  const [corrForm, setCorrForm] = useState({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', class_id: '', date: '', direction: 'add', reason: '', effective_date: '' });
   const [corrShow, setCorrShow] = useState(false);
-  const [approvedRecords, setApprovedRecords] = useState([]); // 可选的已通过申报记录
 
   const loadCorrections = async () => {
     try { setCorrections((await api.get('/corrections')).data.data || []); } catch (e) { setError(errMsg(e)); }
   };
-  // 加载可更正的已通过申报（第一版支持 qna 课时申报 + duty 值日）
-  const loadApprovedRecords = async () => {
+  // 加载教师/班级/类型字典
+  const loadCorrOptions = async () => {
     try {
-      const q = await api.get('/applications', { params: { status: 'approved' } });
-      setApprovedRecords(q.data.data || []);
+      const [t, c, tp, tc] = await Promise.all([
+        api.get('/teachers'), api.get('/classes'),
+        api.get('/stats/type-pays'), api.get('/stats/type-coefficients'),
+      ]);
+      setTeachers(t.data.data || []); setClasses(c.data.data || []);
+      setTypePays(tp.data.data || []); setTypeCoefs(tc.data.data || []);
     } catch { /* 忽略 */ }
   };
-  useEffect(() => { if (canCorrect || isTeacher) { loadCorrections(); loadApprovedRecords(); } }, []);
+  useEffect(() => { if (canCorrect || isTeacher) { loadCorrections(); loadCorrOptions(); } }, []);
 
   const submitCorrection = async () => {
-    if (!corrForm.source_id) return toast.error('请选择要更正的原申报记录');
-    if (!corrForm.delta_count || Number(corrForm.delta_count) === 0) return toast.error('请填写节数差额（正数为补、负数为扣）');
+    if (!corrForm.teacher_id) return toast.error('请选择教师');
+    if (!corrForm.period_type) return toast.error('请选择课务类型');
+    if (!corrForm.date) return toast.error('请选择被更正的课务日期');
     if (!corrForm.reason.trim()) return toast.error('请填写更正原因');
     if (!corrForm.effective_date) return toast.error('请选择生效日期');
+    // 节数固定 1 节，方向决定正负；课酬差额留空由后端按单价自动算
+    const delta_count = corrForm.direction === 'add' ? 1 : -1;
     try {
       const r = await api.post('/corrections', {
-        source_type: 'qna',
-        source_id: Number(corrForm.source_id),
-        delta_count: Number(corrForm.delta_count),
-        delta_pay: Number(corrForm.delta_pay || 0),
+        teacher_id: Number(corrForm.teacher_id),
+        period_type: corrForm.period_type,
+        subject: corrForm.subject || undefined,
+        grade: corrForm.grade || undefined,
+        class_id: corrForm.class_id ? Number(corrForm.class_id) : undefined,
+        date: corrForm.date,
+        delta_count,
         reason: corrForm.reason.trim(),
         effective_date: corrForm.effective_date,
       });
       toast.success(r.data.data.status === 'approved' ? '更正已生效' : '更正申请已提交');
       setCorrShow(false);
-      setCorrForm({ source_type: 'qna', source_id: '', delta_count: '', delta_pay: '', reason: '', effective_date: '' });
+      setCorrForm({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', class_id: '', date: '', direction: 'add', reason: '', effective_date: '' });
       loadCorrections();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -169,6 +182,33 @@ export default function Stats() {
   };
   useEffect(() => { load(); }, [mode, term, fromDate, toDate]);
   useEffect(() => { setInstPage(1); }, [instFilter]);
+
+  // ===== 财务报表设置 =====
+  const loadFinCfg = async () => {
+    try { setFinCfg((await api.get('/stats/financial-config')).data.data); } catch (e) { toast.error(errMsg(e)); }
+  };
+  const openFinCfg = async () => { setFinCfgOpen(true); await loadFinCfg(); };
+  const setFinField = (field, v) => setFinCfg((c) => ({ ...c, [field]: v }));
+  const toggleFinSheet = (name, enabled) => {
+    setFinCfg((c) => ({ ...c, sheets: c.sheets.map((s) => (s.name === name ? { ...s, enabled } : s)) }));
+  };
+  const saveFinCfg = async () => {
+    try {
+      const sheets = Object.fromEntries(finCfg.sheets.filter((s) => !s.fixed).map((s) => [s.name, s.enabled]));
+      await api.put('/stats/financial-config', {
+        sheets,
+        header: finCfg.header,
+        sign_maker: finCfg.sign_maker,
+        sign_reviewer: finCfg.sign_reviewer,
+        sign_finance: finCfg.sign_finance,
+        sign_principal: finCfg.sign_principal,
+        show_notes: finCfg.show_notes,
+        remark: finCfg.remark,
+      });
+      toast.success('财务报表设置已保存');
+      setFinCfgOpen(false);
+    } catch (e) { toast.error(errMsg(e)); }
+  };
 
   // ===== 统计配置（分类弹窗 + 条目编辑弹窗） =====
   const CFG = {
@@ -444,18 +484,19 @@ export default function Stats() {
             {canCorrect && <button className="btn primary sm" onClick={() => setCorrShow(true)}>+ 新建更正</button>}
           </div>
           <p className="muted" style={{ marginTop: 0 }}>
-            对已通过、已计酬的课务做更正（误报/错报），差额在「生效日期」所在周期单期抵扣；已归档周期不追溯。
+            对「某日某类课务」做差额更正（误报/错报/漏记），差额在「生效日期」所在周期单期抵扣；已归档周期不追溯。
           </p>
           {corrections.length === 0 ? (
             <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>暂无更正记录</p>
           ) : (
             <table>
-              <thead><tr><th>教师</th><th>类型</th><th>节数差额</th><th>课酬差额</th><th>生效日期</th><th>原因</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>教师</th><th>类型</th><th>被更正日期</th><th>节数差额</th><th>课酬差额</th><th>生效日期</th><th>原因</th><th>状态</th><th>操作</th></tr></thead>
               <tbody>
                 {corrections.map((c) => (
                   <tr key={c.id}>
                     <td className="strong">{c.teacher_name || '-'}</td>
                     <td><span className={`period-tag period-${c.period_type}`}>{c.period_type}</span></td>
+                    <td>{c.date || '-'}</td>
                     <td className="num">{c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count}</td>
                     <td className="num">{c.delta_pay > 0 ? `+${c.delta_pay}` : c.delta_pay}</td>
                     <td>{c.effective_date || '-'}</td>
@@ -490,24 +531,44 @@ export default function Stats() {
               <h3>新建课务更正</h3>
               <button className="btn ghost" onClick={() => setCorrShow(false)}>关闭</button>
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>选择要更正的原申报记录，填写差额（正数补、负数扣）与生效日期。</p>
+            <p className="muted" style={{ marginTop: 0 }}>对「某日某类课务」做补记或扣减 1 节，课酬按类型单价自动计算。</p>
             <div className="form-grid">
               <div className="form-row">
-                <label>原申报记录 *</label>
-                <select value={corrForm.source_id} onChange={(e) => setCorrForm({ ...corrForm, source_id: e.target.value })}>
+                <label>教师 *</label>
+                <select value={corrForm.teacher_id} onChange={(e) => setCorrForm({ ...corrForm, teacher_id: e.target.value })}>
                   <option value="">请选择</option>
-                  {approvedRecords.map((r) => (
-                    <option key={r.id} value={r.id}>{r.teacher_name || '教师'} · {r.period_type} · {r.date || r.grade || ''}</option>
-                  ))}
+                  {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
               <div className="form-row">
-                <label>节数差额 *</label>
-                <input type="number" step="0.1" value={corrForm.delta_count} onChange={(e) => setCorrForm({ ...corrForm, delta_count: e.target.value })} placeholder="如 -1（扣1节）" />
+                <label>课务类型 *</label>
+                <select value={corrForm.period_type} onChange={(e) => setCorrForm({ ...corrForm, period_type: e.target.value })}>
+                  <optgroup label="按次计酬（计钱）">
+                    {typePays.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                  </optgroup>
+                  <optgroup label="折算类型（不计钱）">
+                    {typeCoefs.map((t) => <option key={t.name} value={t.name}>{t.name}</option>)}
+                  </optgroup>
+                  <option value="正课">正课</option>
+                </select>
               </div>
               <div className="form-row">
-                <label>课酬差额（选填）</label>
-                <input type="number" step="0.01" value={corrForm.delta_pay} onChange={(e) => setCorrForm({ ...corrForm, delta_pay: e.target.value })} placeholder="如 -30（扣30元）" />
+                <label>被更正日期 *</label>
+                <input type="date" value={corrForm.date} onChange={(e) => setCorrForm({ ...corrForm, date: e.target.value })} />
+              </div>
+              <div className="form-row">
+                <label>更正方向 *</label>
+                <div className="seg-switch" style={{ marginBottom: 0 }}>
+                  <button type="button" className={`seg-btn ${corrForm.direction === 'add' ? 'on' : ''}`} onClick={() => setCorrForm({ ...corrForm, direction: 'add' })}>补 1 节</button>
+                  <button type="button" className={`seg-btn ${corrForm.direction === 'sub' ? 'on' : ''}`} onClick={() => setCorrForm({ ...corrForm, direction: 'sub' })}>扣 1 节</button>
+                </div>
+              </div>
+              <div className="form-row">
+                <label>班级（选填）</label>
+                <select value={corrForm.class_id} onChange={(e) => setCorrForm({ ...corrForm, class_id: e.target.value })}>
+                  <option value="">不指定</option>
+                  {classes.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
               </div>
               <div className="form-row">
                 <label>生效日期 *</label>
@@ -515,7 +576,7 @@ export default function Stats() {
               </div>
               <div className="form-row" style={{ gridColumn: '1 / -1' }}>
                 <label>更正原因 *</label>
-                <input value={corrForm.reason} onChange={(e) => setCorrForm({ ...corrForm, reason: e.target.value })} placeholder="如 多报了1节" />
+                <input value={corrForm.reason} onChange={(e) => setCorrForm({ ...corrForm, reason: e.target.value })} placeholder="如 该日晚自习漏记了1节" />
               </div>
             </div>
             <div className="toolbar" style={{ justifyContent: 'flex-end', marginTop: 14, marginBottom: 0 }}>
@@ -849,6 +910,10 @@ export default function Stats() {
                   <div className="cfg-tile-count">{getArr(k).length} 项</div>
                 </button>
               ))}
+              <button type="button" className="cfg-tile" onClick={openFinCfg}>
+                <div className="cfg-tile-title">财务报表</div>
+                <div className="cfg-tile-desc">明细表开关 · 抬头 · 签字栏 · 口径说明</div>
+              </button>
             </div>
           </div>
         </div>
@@ -964,6 +1029,71 @@ export default function Stats() {
             <div className="toolbar" style={{ justifyContent: 'flex-end', marginTop: 14 }}>
               <button className="btn" onClick={() => setEdit(null)}>取消</button>
               <button className="btn primary" onClick={saveEdit}>保存</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 财务报表设置弹窗 ==================== */}
+      {finCfgOpen && finCfg && (
+        <div className="modal-overlay" onClick={() => setFinCfgOpen(false)}>
+          <div className="modal" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>财务报表设置</h3>
+              <button className="btn ghost" onClick={() => setFinCfgOpen(false)}>关闭</button>
+            </div>
+
+            <p className="muted" style={{ marginTop: 0 }}>设置财务审核包导出哪些明细表，以及报表抬头、签字栏默认姓名与口径说明。</p>
+
+            <h4 style={{ margin: '12px 0 6px' }}>明细表开关（审核包内）</h4>
+            <p className="muted" style={{ margin: '0 0 8px' }}>关闭的明细表不会出现在导出包里，汇总表对它的引用置 0。带「固定」标记的表为审核层，不可关闭。</p>
+            <div className="cfg-sheet-list">
+              {finCfg.sheets.map((s) => (
+                <div key={s.name} className="cfg-sheet-row">
+                  <div className="cfg-sheet-info">
+                    <span className="cfg-sheet-name">{s.label}</span>
+                    <span className="muted" style={{ fontSize: 12 }}>{s.name}</span>
+                    {s.fixed && <span className="badge info">固定</span>}
+                  </div>
+                  <label className="switch" title={s.fixed ? '审核层固定表，不可关闭' : (s.enabled ? '点击关闭' : '点击开启')}>
+                    <input type="checkbox" checked={s.enabled} disabled={s.fixed} onChange={(e) => toggleFinSheet(s.name, e.target.checked)} />
+                    <span className="switch-track"><span className="switch-thumb" /></span>
+                  </label>
+                </div>
+              ))}
+            </div>
+
+            <h4 style={{ margin: '16px 0 6px' }}>报表抬头 / 签字栏</h4>
+            <div className="form-grid">
+              <div className="form-row" style={{ gridColumn: '1 / -1' }}>
+                <label>报表抬头（学校/部门名称）</label>
+                <input value={finCfg.header || ''} onChange={(e) => setFinField('header', e.target.value)} placeholder="如 XX 学校教务处" />
+              </div>
+              <div className="form-row"><label>制表人（教务员）</label><input value={finCfg.sign_maker || ''} onChange={(e) => setFinField('sign_maker', e.target.value)} /></div>
+              <div className="form-row"><label>审核人（教务主任）</label><input value={finCfg.sign_reviewer || ''} onChange={(e) => setFinField('sign_reviewer', e.target.value)} /></div>
+              <div className="form-row"><label>财务复核</label><input value={finCfg.sign_finance || ''} onChange={(e) => setFinField('sign_finance', e.target.value)} /></div>
+              <div className="form-row"><label>校长审批</label><input value={finCfg.sign_principal || ''} onChange={(e) => setFinField('sign_principal', e.target.value)} /></div>
+            </div>
+
+            <h4 style={{ margin: '16px 0 6px' }}>其它</h4>
+            <div className="switch-row">
+              <div className="switch-info">
+                <div className="switch-info-title">附「口径说明」页</div>
+                <div className="switch-info-desc">财务汇总表导出时附带单价/系数快照说明页（关闭则只出汇总表）</div>
+              </div>
+              <label className="switch" title="点击切换">
+                <input type="checkbox" checked={finCfg.show_notes !== false} onChange={(e) => setFinField('show_notes', e.target.checked)} />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
+            <div className="form-row" style={{ gridColumn: '1 / -1', marginTop: 12 }}>
+              <label>报表备注（自定义文字，导出时追加到报表末尾）</label>
+              <textarea rows={3} value={finCfg.remark || ''} onChange={(e) => setFinField('remark', e.target.value)} placeholder="如 本表经教务主任审核后报财务…" />
+            </div>
+
+            <div className="toolbar" style={{ justifyContent: 'flex-end', marginTop: 16 }}>
+              <button className="btn" onClick={() => setFinCfgOpen(false)}>取消</button>
+              <button className="btn primary" onClick={saveFinCfg}>保存</button>
             </div>
           </div>
         </div>

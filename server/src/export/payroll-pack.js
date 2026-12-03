@@ -9,6 +9,7 @@
 import ExcelJS from 'exceljs';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import { db } from '../db.js';
 import { computePay } from '../context.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -122,8 +123,13 @@ function buildTeacherInfo(rows) {
   return info;
 }
 
+// 判断某明细表是否被财务报表设置关闭（cfg.sheets[name] === false）
+function sheetDisabled(cfg, name) {
+  return !!cfg && cfg.sheets && cfg.sheets[name] === false;
+}
+
 // 主入口：返回 xlsx Buffer
-export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDate, term, userName }) {
+export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDate, term, userName, cfg }) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(TEMPLATE_PATH);
 
@@ -133,21 +139,34 @@ export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDa
   // 15 口径参数表先填，产出「项目名 → 行号」映射，供 03/04/09/10 表公式运行时定位（去硬编码）
   const rowMap = fillSheet15(wb, { ctx });
 
-  fillSheet00(wb, { fromDate, toDate, term, userName });
+  // 被关闭的过程明细表：先算出 sheet 名集合，跳过填充；审核层（10/11）对其跨表引用置 0。
+  const off = new Set();
+  for (const name of ['03_早午晚', '04_坐班答疑', '05_值日', '06_周末补课', '07_监考课时', '08_私人定制', '09_竞赛培优', '16_课务更正']) {
+    if (sheetDisabled(cfg, name)) off.add(name);
+  }
+
+  fillSheet00(wb, { fromDate, toDate, term, userName, cfg });
   fillSheet01(wb, { teachers, teacherInfo, rows, ctx });
   fillSheet02(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate });
-  fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap });
-  fillSheet04(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap });
-  fillSheet06(wb, { rows, teachers, teacherInfo });
-  fillSheet05(wb, { rows, teachers, teacherInfo, fromDate, toDate });
-  const jkLastRow = fillSheet07(wb, { rows, ctx }).lastRow; // 07 明细区最后一行（含合计）
-  fillSheet08(wb, { rows, ctx });
-  const compSummary = fillSheet09(wb, { rows, ctx, rowMap });
-  fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary });
-  fillSheet11(wb, { teachers });
-  const sumRes = fillSheet12(wb, { teachers, fin, rows, ctx });
+  const s03 = off.has('03_早午晚') ? null : fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap });
+  const s04 = off.has('04_坐班答疑') ? null : fillSheet04(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap });
+  const s06 = off.has('06_周末补课') ? null : fillSheet06(wb, { rows, teachers, teacherInfo });
+  const s05 = off.has('05_值日') ? null : fillSheet05(wb, { rows, teachers, teacherInfo, fromDate, toDate });
+  const jkLastRow = off.has('07_监考课时') ? 0 : fillSheet07(wb, { rows, ctx }).lastRow; // 07 明细区最后一行（含合计）
+  if (!off.has('08_私人定制')) fillSheet08(wb, { rows, ctx });
+  const compSummary = off.has('09_竞赛培优') ? null : fillSheet09(wb, { rows, ctx, rowMap });
+  fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off });
+  fillSheet11(wb, { teachers, s03, s04, s05, s06, off });
+  const sumRes = fillSheet12(wb, { teachers, fin, rows, ctx, cfg });
   fillSheet13(wb, { allRows, ctx });
   fillSheet14(wb, { allRows, teachers, fin, sumTotRow: sumRes.totalRow, payColLetter: sumRes.payColLetter });
+  if (!off.has('16_课务更正')) fillSheet16(wb, { fromDate, toDate });
+
+  // 删除被关闭的过程表（审核层 10/11 已被置 0，跨表引用不再依赖这些表）
+  for (const name of off) {
+    const ws = wb.getWorksheet(name);
+    if (ws) wb.removeWorksheet(ws.id);
+  }
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
@@ -184,6 +203,15 @@ function copyRowStyle(ws, srcRow, dstRow, c1, c2) {
   }
 }
 
+// 复制单单元格样式（边框/填充/字体/对齐/数字格式），供动态插入的列补样式
+function cloneStyle(src, dst) {
+  dst.border = src.border ? { ...src.border } : undefined;
+  dst.fill = src.fill ? { ...src.fill } : undefined;
+  dst.font = src.font ? { ...src.font } : undefined;
+  dst.alignment = src.alignment ? { ...src.alignment } : undefined;
+  dst.numFmt = src.numFmt;
+}
+
 // 确保某 sheet 从 startRow 起有 need 行「带样式」的数据行。
 // 数据量超模板预置行数时，在数据区末尾插入差额行，并从模板最后一个数据行复制样式，
 // 使超出的行与预置行格式统一（黄色填充 + 边框 + 对齐）。
@@ -200,7 +228,7 @@ function ensureRows(ws, startRow, need, tplCapacity, colRange) {
 }
 
 // ===== 00 填写说明 =====
-function fillSheet00(wb, { fromDate, toDate, term, userName }) {
+function fillSheet00(wb, { fromDate, toDate, term, userName, cfg }) {
   const ws = wb.getWorksheet('00_填写说明');
   for (let r = 1; r <= ws.rowCount; r++) {
     for (let c = 1; c <= ws.columnCount; c++) {
@@ -210,6 +238,10 @@ function fillSheet00(wb, { fromDate, toDate, term, userName }) {
       }
       if (typeof v === 'string' && v.trim() === '填表人') {
         ws.getCell(r, c + 1).value = userName || '';
+      }
+      // 「生成部门」列填入报表抬头/学校名称（财务报表设置）
+      if (typeof v === 'string' && v.trim() === '生成部门' && cfg?.header) {
+        ws.getCell(r, c + 1).value = cfg.header;
       }
     }
   }
@@ -399,25 +431,69 @@ function fillSheet02(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate })
 
 // ===== 03 早午晚：逐日打点矩阵。模板每日占 4 列（早读/午练/晚读/晚晚读），28 天 = D~DK（列4~115）。
 //      日期写 R2（每 4 列的第 1 列），R4 是「早读/午练/晚读/晚晚读」分组标题，数据区 R5 起。
-//      有记录打点 1（unit_count 累计），汇总列 DN~EA 由模板公式自动求和。
-//      早读=早自习，晚读=晚练，晚晚读=晚晚练，午练=午练（计酬类型但按次）。 =====
+//      有记录打点（unit_count 累计），汇总列 DN~EA 由公式自动求和。
+//      早读=早自习，晚读=晚练，晚晚读=晚晚练，午练=午练（计酬类型但按次）。
+//      动态扩列：区间超 28 天时，在日期区末尾按 4 列一组插入差额组，摘要列整体右移并重写全部汇总公式。 =====
 function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap }) {
   const ws = wb.getWorksheet('03_早午晚');
   const days = dateRange(fromDate, toDate);
-  // 模板预置 28 天（D 列起，每 4 列一天）。本期 ≤28 天可直接覆盖；超 28 天则超出部分无法容纳，截断并告警由调用方处理。
-  const MAX_DAYS = 28;
   const PER_DAY = 4; // 早读/午练/晚读/晚晚读
   const START_COL = 4; // D
+  const TPL_DAYS = 28; // 模板预置 28 天
 
-  // 1) 写星期行（R1）+ 日期行（R2）
+  // 摘要列（模板固定）：列号 1 基。扩列后统一加 delta 得真实列号。
+  const SUM = {
+    name: 117,       // DM 姓名（供 10/11 表 SUMIF 回链）
+    zaoduCount: 118, // DN 早读节数
+    zaoduHours: 119, // DO 早读课时数
+    wulianCount: 121, // DQ 午练节数
+    totalHours: 124, // DT 总课时
+    wanlianCount: 125, // DU 晚练次数
+    wanlianPay: 126,  // DV 晚练补贴金额
+    wanwanCount: 128, // DX 晚晚练次数
+    wanwanPay: 129,   // DY 晚晚练补贴金额
+    totalAmount: 131, // EA 总金额
+  };
+  // 日期区各槽位首列（0 基偏移）：早读/午练/晚读/晚晚读，供 SUM 公式按列号拼区间
+  const SLOT_COL = { zaodu: 0, wulian: 1, wanlian: 2, wanwan: 3 };
+
+  // 动态扩列：超出 28 天时，在日期区末尾（第 29 天起始 = START_COL + TPL_DAYS*4）插入差额组。
+  // spliceColumns 会把插入位右侧的单元格右移（公式引用随之自动右移），但合并单元格不动，故摘要列合并需重做。
+  const extraDays = Math.max(0, days.length - TPL_DAYS);
+  const delta = extraDays * PER_DAY; // 摘要列右移量
+  if (extraDays > 0) {
+    // 先解除摘要区 R1 的 4 个三列合并（旧位置，随 spliceColumns 不右移），避免与新增日期组合并冲突
+    for (const base of [SUM.zaoduCount, SUM.wulianCount, SUM.wanlianCount, SUM.wanwanCount]) {
+      ws.unMergeCells(`${colName(base)}1:${colName(base + 2)}1`);
+    }
+    ws.spliceColumns(START_COL + TPL_DAYS * PER_DAY, 0, ...Array.from({ length: delta }, () => []));
+  }
+
+  // 教师行超模板 57 行（R5~R61）时，在合计行（R62）前插入差额行并复制样式，合计行自动下移
+  const TPL_ROWS = 57;
+  ensureRows(ws, 5, teachers.length, TPL_ROWS, colName(SUM.totalAmount + delta));
+
+  // 1) 写星期行（R1）+ 日期行（R2）；R3/R4 扩出的日期组需要重新合并 4 列
   const DOW_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  for (let di = 0; di < days.length && di < MAX_DAYS; di++) {
+  for (let di = 0; di < days.length; di++) {
     const col = START_COL + di * PER_DAY;
     const cell = ws.getCell(2, col);
     cell.value = utcDate(days[di]);
     cell.numFmt = 'yyyy-mm-dd';
-    // R1 星期几（模板是「星期」占位，成品填实际星期几）
     ws.getCell(1, col).value = DOW_NAMES[dowOf(days[di])];
+    if (di >= TPL_DAYS) {
+      // 模板预设 28 组已有 R1/R3/R4 的合并，扩出的组需补合并与标题样式
+      const c1 = col, c2 = col + PER_DAY - 1;
+      ws.mergeCells(1, c1, 1, c2);   // R1 星期
+      ws.mergeCells(3, c1, 3, c2);   // R3 日期栏
+      // R4 四槽标题：早读/午练/晚读/晚晚读（复制模板首组样式）
+      const slotNames = ['早读', '午练', '晚读', '晚晚读'];
+      for (let s = 0; s < PER_DAY; s++) {
+        const tgt = ws.getCell(4, col + s);
+        tgt.value = slotNames[s];
+        cloneStyle(ws.getCell(4, START_COL + s), tgt);
+      }
+    }
   }
 
   // 2) 按「教师 × 日期 × 时段」聚合成打点次数
@@ -432,7 +508,7 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
     dot.set(key, (dot.get(key) || 0) + (r.unit_count ?? 1));
   }
 
-  // 3) 填教师行
+  // 3) 填教师行（姓名 A/B/C + DM，打点区，参数列，汇总公式）
   for (let i = 0; i < teachers.length; i++) {
     const rowIdx = 5 + i;
     const e = teachers[i];
@@ -441,18 +517,65 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
     ws.getCell(rowIdx, 2).value = info.grades.join('/');
     ws.getCell(rowIdx, 3).value = info.subjects.join('/');
     // 汇总区 DM 姓名列必须与 A 列一致，否则 10/11 表 SUMIF 引用 A 列而 DM 显示旧名单，明细与汇总对不上
-    ws.getCell(rowIdx, 117).value = e.teacher_name; // DM 姓名
+    ws.getCell(rowIdx, SUM.name + delta).value = e.teacher_name;
+
     // 打点区
-    for (let di = 0; di < days.length && di < MAX_DAYS; di++) {
+    for (let di = 0; di < days.length; di++) {
       for (let s = 0; s < PER_DAY; s++) {
         const key = `${e.teacher_id}|${days[di]}|${s}`;
         const c = dot.get(key);
         if (c) ws.getCell(rowIdx, START_COL + di * PER_DAY + s).value = c;
       }
     }
+
+    // 参数列（扩列后右移 delta）
+    ws.getCell(rowIdx, SUM.zaoduHours + delta).value = ctx.periodTypeCoefs.get('早自习') ?? 0.5; // 早读课时数
+    ws.getCell(rowIdx, SUM.wulianCount + delta + 1).value = 0;                                   // 午练课时数（不计课时）
+    ws.getCell(rowIdx, SUM.wanlianPay + delta).value = ctx.periodTypePays.get('晚练') ?? 0;      // 晚练单价
+    ws.getCell(rowIdx, SUM.wanwanPay + delta).value = ctx.periodTypePays.get('晚晚练') ?? 0;     // 晚晚练单价
+
+    // 汇总公式：逐日槽位求和（覆盖模板 28 天硬编码 SUM，改为按实际天数/列号生成）
+    const sumOf = (slot) => {
+      const terms = [];
+      for (let di = 0; di < days.length; di++) {
+        terms.push(`${colName(START_COL + di * PER_DAY + SLOT_COL[slot])}${rowIdx}`);
+      }
+      return `SUM(${terms.join(',')})`;
+    };
+    // DN 早读节数 = 逐日早读打点之和
+    ws.getCell(rowIdx, SUM.zaoduCount + delta).value = { formula: sumOf('zaodu') };
+    // DP 早读合计 = DN×DO
+    ws.getCell(rowIdx, SUM.zaoduCount + delta + 2).value = { formula: `${colName(SUM.zaoduCount + delta)}${rowIdx}*${colName(SUM.zaoduHours + delta)}${rowIdx}` };
+    // DQ 午练节数 = 逐日午练打点之和
+    ws.getCell(rowIdx, SUM.wulianCount + delta).value = { formula: sumOf('wulian') };
+    // DS 午练合计 = DQ×DR
+    ws.getCell(rowIdx, SUM.wulianCount + delta + 2).value = { formula: `${colName(SUM.wulianCount + delta)}${rowIdx}*${colName(SUM.wulianCount + delta + 1)}${rowIdx}` };
+    // DT 总课时 = DP+DS
+    ws.getCell(rowIdx, SUM.totalHours + delta).value = { formula: `SUM(${colName(SUM.zaoduCount + delta + 2)}${rowIdx},${colName(SUM.wulianCount + delta + 2)}${rowIdx})` };
+    // DU 晚练次数 = 逐日晚读打点之和
+    ws.getCell(rowIdx, SUM.wanlianCount + delta).value = { formula: sumOf('wanlian') };
+    // DW 晚练合计 = DU×DV
+    ws.getCell(rowIdx, SUM.wanlianCount + delta + 2).value = { formula: `${colName(SUM.wanlianCount + delta)}${rowIdx}*${colName(SUM.wanlianPay + delta)}${rowIdx}` };
+    // DX 晚晚练次数 = 逐日晚晚读打点之和
+    ws.getCell(rowIdx, SUM.wanwanCount + delta).value = { formula: sumOf('wanwan') };
+    // DZ 晚晚练合计 = DX×DY
+    ws.getCell(rowIdx, SUM.wanwanCount + delta + 2).value = { formula: `${colName(SUM.wanwanCount + delta)}${rowIdx}*${colName(SUM.wanwanPay + delta)}${rowIdx}` };
+    // EA 总金额 = 晚练(DW) + 晚晚练(DZ) + 午练金额(DQ×午练单价)。模板原公式漏了午练，这里覆盖补上。
+    const noonRow = rowMap.get('午练'); // 15 表「午练」行号（运行时定位，去硬编码）
+    ws.getCell(rowIdx, SUM.totalAmount + delta).value = { formula: `SUM(${colName(SUM.wanlianCount + delta + 2)}${rowIdx},${colName(SUM.wanwanCount + delta + 2)}${rowIdx},${colName(SUM.wulianCount + delta)}${rowIdx}*'15_口径参数'!$C$${noonRow})` };
   }
 
-  // 清空超出实际教师数的预置数据行（模板预置 R5~R61 = 57 行）
+  // 4) 重做摘要列 R1 合并（扩列后右移 delta）：仅扩列时旧合并已解除，需在右移后位置重新合并
+  const D = delta;
+  if (D > 0) {
+    for (const base of [SUM.zaoduCount, SUM.wulianCount, SUM.wanlianCount, SUM.wanwanCount]) {
+      ws.mergeCells(1, base + D, 1, base + D + 2);
+    }
+  }
+  // 早读/午练/晚练/晚晚练的 R2 表头已随单元格右移，无需重写；仅补「总金额/元(含午练)」名实
+  ws.getCell(1, SUM.totalAmount + D).value = '总金额/元(含午练)';
+
+  // 5) 清空超出实际教师数的预置数据行（模板预置 R5~R61 = 57 行）
   const lastDataRow = 4 + teachers.length; // 最后数据行 = R(4+n)
   const TPL_END = 61; // 模板预置最后一行
   if (lastDataRow < TPL_END) {
@@ -460,44 +583,55 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
       ws.getCell(r, 1).value = null;   // A 姓名
       ws.getCell(r, 2).value = null;   // B 年级
       ws.getCell(r, 3).value = null;   // C 学科
-      ws.getCell(r, 117).value = null; // DM 姓名
-      ws.getCell(r, 119).value = null; // DO 早读课时数
-      ws.getCell(r, 122).value = null; // DR 午练课时数
-      ws.getCell(r, 126).value = null; // DV 晚练单价
-      ws.getCell(r, 129).value = null; // DY 晚晚练单价
-      ws.getCell(r, 131).value = null; // EA 总金额
+      ws.getCell(r, SUM.name + D).value = null;          // 姓名
+      ws.getCell(r, SUM.zaoduHours + D).value = null;    // 早读课时数
+      ws.getCell(r, SUM.wulianCount + D + 1).value = null; // 午练课时数
+      ws.getCell(r, SUM.wanlianPay + D).value = null;    // 晚练单价
+      ws.getCell(r, SUM.wanwanPay + D).value = null;     // 晚晚练单价
+      ws.getCell(r, SUM.totalAmount + D).value = null;   // 总金额
     }
   }
 
-  // 4) 参数列：早读课时数 DO=119，午练课时数 DR=122（午练按次计酬不计课时），晚练/晚晚练单价 DV=126/DY=129
-  for (let i = 0; i < teachers.length; i++) {
-    const rowIdx = 5 + i;
-    ws.getCell(rowIdx, 119).value = ctx.periodTypeCoefs.get('早自习') ?? 0.5; // DO 早读课时数
-    ws.getCell(rowIdx, 122).value = 0;                                          // DR 午练课时数（不计课时）
-    ws.getCell(rowIdx, 126).value = ctx.periodTypePays.get('晚练') ?? 0;        // DV 晚练单价
-    ws.getCell(rowIdx, 129).value = ctx.periodTypePays.get('晚晚练') ?? 0;      // DY 晚晚练单价
-    // EA 总金额 = 晚练(DW) + 晚晚练(DZ) + 午练金额(DQ×午练单价)。模板原公式漏了午练，这里覆盖补上。
-    const noonRow = rowMap.get('午练'); // 15 表「午练」行号（运行时定位，去硬编码 $C$14）
-    ws.getCell(rowIdx, 131).value = { formula: `SUM(DW${rowIdx},DZ${rowIdx},DQ${rowIdx}*'15_口径参数'!$C$${noonRow})` };
-    // EA 列名补「含午练」，与 11 表 B 列「午练+晚练+晚晚练」名实相符
-    ws.getCell(1, 131).value = '总金额/元(含午练)';
-  }
+  // 6) 合计行：扩行后随之下移，位置 = 数据区之后一行（模板固定 R62，扩行后自动 +extra）
+  const SUMROW = 5 + Math.max(teachers.length, TPL_ROWS);
+  ws.getCell(SUMROW, SUM.wanlianPay + D).value = '合计';
+  ws.getCell(SUMROW, SUM.wanlianCount + D + 2).value = { formula: `SUM(${colName(SUM.wanlianCount + D + 2)}5:${colName(SUM.wanlianCount + D + 2)}${lastDataRow})` };
+  ws.getCell(SUMROW, SUM.wanwanPay + D).value = '合计';
+  ws.getCell(SUMROW, SUM.wanwanCount + D + 2).value = { formula: `SUM(${colName(SUM.wanwanCount + D + 2)}5:${colName(SUM.wanwanCount + D + 2)}${lastDataRow})` };
+  ws.getCell(SUMROW, SUM.totalAmount + D).value = { formula: `SUM(${colName(SUM.totalAmount + D)}5:${colName(SUM.totalAmount + D)}${lastDataRow})` };
+
+  // 返回摘要列字母，供 10/11 表 SUMIF 跨表引用（扩列后列号右移，不能写死 DT/EA）
+  return { totalHoursCol: colName(SUM.totalHours + D), totalAmountCol: colName(SUM.totalAmount + D) };
 }
 
-// ===== 04 坐班答疑：逐日档位打点。D~AE=28 天（每列一天），日期写 R1，档位 1/2/3 填数据行 R4+。
+// ===== 04 坐班答疑：逐日档位打点。D 列起每天一列，日期写 R1，档位 1/2/3 填数据行 R4+。
 //      档位映射：答疑·高一=100→1，答疑·其他=150→2，晚自习=180→3。
-//      同日第 2 场：向右加补录列 AI~AM（5 列），AF 合计公式 COUNTIF 扩到含补录区。 =====
+//      同日第 2 场：向右加补录列（5 列），合计公式 COUNTIF 扩到含补录区。
+//      动态扩列：区间天数超过模板预置 28 天时，在日期区末尾插入差额列，合计/补录区右移并重写公式。 =====
 function fillSheet04(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap }) {
   const ws = wb.getWorksheet('04_坐班答疑');
   const days = dateRange(fromDate, toDate);
-  const MAX_DAYS = 28;
-  const START_COL = 4; // D
+  const START_COL = 4; // D（每天一列）
+  const TPL_DAYS = 28; // 模板预置 28 天
+  const EXTRA_COLS = 5; // 补录区列数（同日第2场起）
+
+  // 动态扩列：超出 28 天时，在日期区末尾（第 29 天位置 = START_COL+TPL_DAYS）插入差额列
+  const extra = Math.max(0, days.length - TPL_DAYS);
+  if (extra > 0) {
+    // spliceColumns(start, count, ...inserts)：每个 insert 是一列，需展开传递
+    ws.spliceColumns(START_COL + TPL_DAYS, 0, ...Array.from({ length: extra }, () => []));
+  }
+
+  // 列号（插入后）：合计列 = 日期区之后第一列；补录区在合计列右侧 3 列处。
+  // 关键：≤28 天时不插列，合计列固定在模板 AF（START_COL+TPL_DAYS）；>28 天才右移。
+  const sumCol = Math.max(START_COL + days.length, START_COL + TPL_DAYS);
+  const extraStartCol = sumCol + 3;       // 补录区起始（原 AI=35）
 
   // 档位：单价 → 档位
   const tierOf = (pay) => (pay === 100 ? 1 : pay === 150 ? 2 : pay === 180 ? 3 : 2);
 
   // 1) 日期行 R1
-  for (let di = 0; di < days.length && di < MAX_DAYS; di++) {
+  for (let di = 0; di < days.length; di++) {
     const cell = ws.getCell(1, START_COL + di);
     cell.value = utcDate(days[di]);
     cell.numFmt = 'yyyy-mm-dd';
@@ -529,7 +663,7 @@ function fillSheet04(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
     const extras = []; // 同日第 2 场起的档位
     for (const it of list) {
       const di = days.indexOf(it.date);
-      if (di < 0 || di >= MAX_DAYS) continue;
+      if (di < 0) continue;
       const used = dayIdx[it.date] || 0;
       if (used === 0) {
         ws.getCell(rowIdx, START_COL + di).value = it.tier; // 主列
@@ -538,39 +672,49 @@ function fillSheet04(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
         extras.push(it.tier); // 同日第 2 场 → 补录区
       }
     }
-    // 补录区 AI~AM（列 35~39）
-    const EXTRA_COLS = 5;
+    // 补录区：extraStartCol 起 EXTRA_COLS 列
     for (let k = 0; k < extras.length && k < EXTRA_COLS; k++) {
-      ws.getCell(rowIdx, 35 + k).value = extras[k];
+      ws.getCell(rowIdx, extraStartCol + k).value = extras[k];
     }
 
-    // AF 合计公式：主区 D~AE + 补录区 AI~AM（按档位 COUNTIF）
-    // 档位单价引用 15 表 C 列：档位1/2/3 行号运行时定位（去硬编码 $C$3/C$4/C$5）
-    const mainRng = `${colName(START_COL)}${rowIdx}:AE${rowIdx}`;
-    const extraRng = `AI${rowIdx}:AM${rowIdx}`;
+    // 合计公式：主区 D~AE(扩展后) + 补录区（按档位 COUNTIF）
+    const mainEndCol = START_COL + days.length - 1;
+    const mainRng = `${colName(START_COL)}${rowIdx}:${colName(mainEndCol)}${rowIdx}`;
+    const extraRng = `${colName(extraStartCol)}${rowIdx}:${colName(extraStartCol + EXTRA_COLS - 1)}${rowIdx}`;
     const tierRows = [1, 2, 3].map((t) => rowMap.get(`档位${t}`));
     const parts = [1, 2, 3].map((t, idx) =>
       `COUNTIF(${mainRng},${t})*'15_口径参数'!$C$${tierRows[idx]}+COUNTIF(${extraRng},${t})*'15_口径参数'!$C$${tierRows[idx]}`
     );
-    ws.getCell(rowIdx, 32).value = { formula: parts.join('+') };
+    ws.getCell(rowIdx, sumCol).value = { formula: parts.join('+') };
   }
+
+  // 返回合计列字母，供 11 表 D 列 SUMIF 跨表引用（扩列后右移，不能写死 AF）
+  return { sumCol: colName(sumCol) };
 }
 
 // ===== 05 值日：按「教师 × 日期」打点金额（来自 lesson_instances period_type='值日'），逐日区 D~AG（30天），AH 合计公式自动 =====
+//      动态扩列：区间超 30 天时，在日期区末尾插入差额列，合计列（AH）与「当日总数」行右移并重写公式/合并。 =====
 function fillSheet05(wb, { rows, teachers, teacherInfo, fromDate, toDate }) {
   const ws = wb.getWorksheet('05_值日');
   const days = dateRange(fromDate, toDate);
-  const MAX_DAYS = 30;
-  const START_COL = 4; // D
+  const START_COL = 4; // D（每天一列）
+  const TPL_DAYS = 30; // 模板预置 30 天（D~AG）
+  const SUM_BASE = 34; // 合计列 AH 的模板列号（1 基）
 
-  // R1 星期 + R2 日期（每列一天）
-  for (let di = 0; di < days.length && di < MAX_DAYS; di++) {
+  const extraDays = Math.max(0, days.length - TPL_DAYS);
+  const delta = extraDays; // 合计列右移量（每天 1 列）
+  const sumCol = SUM_BASE + delta;
+
+  // 动态扩列：spliceColumns 右移单元格与公式引用，但合并单元格不动，故合计列合并需重做
+  if (extraDays > 0) {
+    ws.spliceColumns(SUM_BASE, 0, ...Array.from({ length: delta }, () => []));
+  }
+
+  // 写星期（R1）+ 日期（R2）
+  const dowNames = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  for (let di = 0; di < days.length; di++) {
     const col = START_COL + di;
-    // R1 星期
-    const dowNames = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-    const wd = ws.getCell(1, col);
-    wd.value = dowNames[dowOf(days[di])];
-    // R2 日期
+    ws.getCell(1, col).value = dowNames[dowOf(days[di])];
     const cell = ws.getCell(2, col);
     cell.value = utcDate(days[di]);
     cell.numFmt = 'yyyy-mm-dd';
@@ -599,10 +743,14 @@ function fillSheet05(wb, { rows, teachers, teacherInfo, fromDate, toDate }) {
     ws.getCell(rowIdx, 2).value = info.subjects.join('/');
     ws.getCell(rowIdx, 3).value = t.name;
     // 逐日金额打点
-    for (let di = 0; di < days.length && di < MAX_DAYS; di++) {
+    for (let di = 0; di < days.length; di++) {
       const amt = duty.get(`${t.id}|${days[di]}`);
       if (amt) ws.getCell(rowIdx, START_COL + di).value = amt;
     }
+    // 合计列公式：SUM(首日~末日)
+    const firstCol = colName(START_COL);
+    const lastCol = colName(START_COL + days.length - 1);
+    ws.getCell(rowIdx, sumCol).value = { formula: `SUM(${firstCol}${rowIdx}:${lastCol}${rowIdx})` };
   });
 
   // 清空超出值日教师数的预置名单行（R(5+n) ~ R27）
@@ -610,17 +758,45 @@ function fillSheet05(wb, { rows, teachers, teacherInfo, fromDate, toDate }) {
     ws.getCell(r, 1).value = null;
     ws.getCell(r, 2).value = null;
     ws.getCell(r, 3).value = null;
+    ws.getCell(r, sumCol).value = null; // 合计列（模板预置的 SUM 公式，若该行无数据应清掉）
   }
+
+  // 合计列表头：AH1:AH2 合并随 spliceColumns 不动，需重做（模板合并 AH1:AH2，右移后应为 sumCol）
+  const sumLetter = colName(sumCol);
+  ws.unMergeCells('AH1:AH2');
+  ws.mergeCells(1, sumCol, 2, sumCol);
+  ws.getCell(1, sumCol).value = '合计';
+  ws.getCell(2, sumCol).value = '合计';
+  // 合计列总计：SUM(合计列 数据区)。dataEnd 下限 5，避免 0 教师时 SUM(5:4) 倒序区间导致循环引用
+  const dataStart = 5;
+  const dataEnd = Math.max(dataStart, 4 + dutyTeachers.length);
+  ws.getCell(3, sumCol).value = { formula: `SUM(${sumLetter}${dataStart}:${sumLetter}${dataEnd})` };
+
+  // 当日总数行（R4）：逐日 SUM 公式（模板硬编码 SUM(D5:D27) 等），扩列后需重写 + 补新列
+  ws.getCell(4, 2).value = '当日总数';
+  ws.getCell(4, 3).value = '当日总数';
+  for (let di = 0; di < days.length; di++) {
+    const col = START_COL + di;
+    const letter = colName(col);
+    ws.getCell(4, col).value = { formula: `SUM(${letter}${dataStart}:${letter}${dataEnd})` };
+  }
+
+  // 返回合计列字母，供 11 表 E 列 SUMIF 跨表引用（扩列后右移，不能写死 AH）
+  return { sumCol: colName(sumCol) };
 }
 
-// ===== 06 周末补课：节假补课按「教师 × 周日」分布到 5 组，每组填节数1 槽 + 单价 =====
+// ===== 06 周末补课：节假补课按「教师 × 日期」分布到若干组，每组 7 列（节数1~4/总节数/补贴/合计），
+//      组数 = 区间内节假补课日期数，动态扩列：模板预置 5 组，超 5 组时在末尾追加同构组。
+//      底部核对区每「组日期」一行（B 列日期 + C 列该组节数 SUM），总计列（AN）随扩列右移并重写公式。 =====
 function fillSheet06(wb, { rows, teachers, teacherInfo }) {
   const ws = wb.getWorksheet('06_周末补课');
-  // 组结构：E/L/S/Z/AG=各组节数1，J/Q/X/AE/AL=各组单价，I/P/W/AD/AK=总节数，K/R/Y/AF/AM=合计，AN=总计
-  const GROUP_COUNT_COL = ['E', 'L', 'S', 'Z', 'AG'];
-  const GROUP_PAY_COL = ['J', 'Q', 'X', 'AE', 'AL'];
+  // 组结构：节数1/2/3/4/总节数/补贴/合计 = 7 列，模板组1 从 E(5) 起
+  const GROUP_WIDTH = 7;
+  const GROUP_1_START = 5; // 组1 起始列 E
+  const TPL_GROUPS = 5;
+  const TOTAL_BASE = 40; // 总计列 AN 模板列号（1 基）
 
-  // 教师 → 节假补课单价（取第一条该教师的节假补课记录 pay_standard 档）
+  // 节假补课记录：教师 → { 单价, Map<date, count> }
   const payStd = new Map();
   const perDate = new Map(); // teacher_id -> Map<date, count>
   for (const r of rows) {
@@ -635,7 +811,38 @@ function fillSheet06(wb, { rows, teachers, teacherInfo }) {
     m.set(r.date, (m.get(r.date) || 0) + (r.unit_count ?? 1));
   }
   const dates = [...new Set(rows.filter((r) => !r.cancelled && r.term === '节假补课').map((r) => r.date))].sort();
+  const groupCount = Math.max(dates.length, 1); // 至少 1 组占位
 
+  // 组偏移表：组 g 的 7 列起始列号（1 基）。组 0~4 在 E/L/S/Z/AG，组 5 起正好落在插入的空白列上，
+  // 插入位 TOTAL_BASE(40)=GROUP_1_START+5*GROUP_WIDTH，故对所有 g 恒为 GROUP_1_START + g*GROUP_WIDTH。
+  const groupCol = (g) => GROUP_1_START + g * GROUP_WIDTH;
+
+  // 动态扩列：超模板 5 组时，在总计列（AN）前插入差额组（每组 7 列）。
+  // spliceColumns 右移右侧单元格/公式引用，但合并不动，故总计列合并（AN1:AN3）需先解除、扩列后重做。
+  const extraGroups = Math.max(0, groupCount - TPL_GROUPS);
+  const delta = extraGroups * GROUP_WIDTH;
+  const totalCol = TOTAL_BASE + delta;
+  if (extraGroups > 0) {
+    ws.unMergeCells('AN1:AN3');
+    ws.spliceColumns(TOTAL_BASE, 0, ...Array.from({ length: delta }, () => []));
+  }
+
+  // 为追加的组写表头（R1 组标题 + R2 七列名，复制模板组样式）
+  if (extraGroups > 0) {
+    for (let g = TPL_GROUPS; g < groupCount; g++) {
+      const c1 = groupCol(g);
+      const c2 = c1 + GROUP_WIDTH - 1;
+      ws.mergeCells(1, c1, 1, c2); // R1 组标题（「第N周」语义，模板为空合并，保持空）
+      const labels = ['节数1', '节数2', '节数3', '节数4', '总节数', '补贴/元', '合计/元'];
+      for (let k = 0; k < GROUP_WIDTH; k++) {
+        const tgt = ws.getCell(2, c1 + k);
+        tgt.value = labels[k];
+        cloneStyle(ws.getCell(2, GROUP_1_START + k), tgt);
+      }
+    }
+  }
+
+  // 填教师行
   for (let i = 0; i < teachers.length; i++) {
     const rowIdx = 4 + i;
     const e = teachers[i];
@@ -647,26 +854,56 @@ function fillSheet06(wb, { rows, teachers, teacherInfo }) {
 
     const m = perDate.get(e.teacher_id);
     const pay = payStd.get(e.teacher_id) || 0;
-    if (m) {
-      // 组号按全局日期对齐：第 gi 组固定对应 dates[gi] 当天，教师当天有补课才填该组，
-      // 否则留空。这样 5 组分别对应 5 个补课日，每组汇总 = 当天全体教师的补课节数（各组应接近）。
-      for (let gi = 0; gi < dates.length && gi < 5; gi++) {
-        const cnt = m.get(dates[gi]);
-        if (cnt) {
-          ws.getCell(rowIdx, colIndex(GROUP_COUNT_COL[gi])).value = cnt;
-          ws.getCell(rowIdx, colIndex(GROUP_PAY_COL[gi])).value = pay;
-        }
-      }
+    for (let g = 0; g < dates.length; g++) {
+      const cnt = m ? (m.get(dates[g]) || 0) : 0;
+      const base = groupCol(g);
+      if (cnt) ws.getCell(rowIdx, base).value = cnt;           // 节数1（当日节数）
+      // 组内公式（每组都要写，覆盖模板 5 组固定公式 + 追加组无公式）。
+      // 组列结构：base+0~3 节数1~4，base+4 总节数(I)，base+5 补贴/元(J)，base+6 合计(K)=总节数×补贴
+      ws.getCell(rowIdx, base + 4).value = { formula: `SUM(${colName(base)}${rowIdx}:${colName(base + 3)}${rowIdx})` }; // 总节数 I
+      ws.getCell(rowIdx, base + 5).value = pay;                // 补贴/元（恒写单价，模板即如此）
+      ws.getCell(rowIdx, base + 6).value = { formula: `${colName(base + 4)}${rowIdx}*${colName(base + 5)}${rowIdx}` }; // 合计 K
     }
+    // 总计 AN = 各组合计之和
+    const parts = [];
+    for (let g = 0; g < groupCount; g++) parts.push(`${colName(groupCol(g) + 6)}${rowIdx}`);
+    ws.getCell(rowIdx, totalCol).value = { formula: `SUM(${parts.join(',')})` };
   }
 
-  // 底部核对区：R79~R83 的 B 列填对应各组日期（组1~组5），合计行 R84 不动
-  for (let gi = 0; gi < 5; gi++) {
-    const rowIdx = 79 + gi; // R79~R83
-    const cell = ws.getCell(rowIdx, 2); // B
-    cell.value = dates[gi] ? utcDate(dates[gi]) : null;
-    if (dates[gi]) cell.numFmt = 'yyyy-mm-dd';
+  // 总计列表头合并随 spliceColumns 不动，扩列后重做（值已随单元格右移，仅补名实）
+  if (extraGroups > 0) {
+    ws.mergeCells(1, totalCol, 3, totalCol);
   }
+  ws.getCell(1, totalCol).value = '总计/元';
+
+  // 底部核对区（R79~R83 组日期 + R84 合计）：扩列后组数可能 >5，需下移合计行。
+  // 模板核对区标题行 R78，5 组数据 R79~R83，合计 R84。
+  const TITLE_ROW = 78;
+  const CHK_START = 79;
+  const TPL_CHK_ROWS = 5;
+  if (groupCount > TPL_CHK_ROWS) {
+    const extra = groupCount - TPL_CHK_ROWS;
+    ws.insertRows(CHK_START + TPL_CHK_ROWS, Array.from({ length: extra }, () => []), 'i');
+    const srcRow = CHK_START + TPL_CHK_ROWS - 1;
+    for (let k = 0; k < extra; k++) copyRowStyle(ws, srcRow, CHK_START + TPL_CHK_ROWS + k, 'A', 'D');
+  }
+  for (let g = 0; g < groupCount; g++) {
+    const rowIdx = CHK_START + g;
+    // B 列组日期（模板 B 列「日期」标签在 R78，数据从 R79）
+    const bCell = ws.getCell(rowIdx, 2);
+    if (g < dates.length) { bCell.value = utcDate(dates[g]); bCell.numFmt = 'yyyy-mm-dd'; }
+    else bCell.value = null;
+    // C 列 = 该组当日全体教师节数 = SUM(组节数1 列 数据区)
+    const dataEnd = 3 + teachers.length;
+    const cntCol = colName(groupCol(g));
+    ws.getCell(rowIdx, 3).value = { formula: `SUM(${cntCol}4:${cntCol}${dataEnd})` };
+  }
+  const chkSumRow = CHK_START + groupCount;
+  ws.getCell(chkSumRow, 2).value = '合计';
+  ws.getCell(chkSumRow, 3).value = { formula: `SUM(C${CHK_START}:C${CHK_START + groupCount - 1})` };
+
+  // 返回总计列字母，供 11 表 C 列 SUMIF 跨表引用（扩列后右移，不能写死 AN）
+  return { totalCol: colName(totalCol) };
 }
 
 // ===== 07 监考课时：E~J 明细区逐条（E日期 F教师 G折算课时），超出模板 40 行容量时扩行，合计行下移 =====
@@ -876,10 +1113,12 @@ function fillSheet09(wb, { rows, ctx, rowMap }) {
     ws.getCell(rowIdx, N_COL).value = feeStudents[i][0];
     ws.getCell(rowIdx, O_COL).value = feeStudents[i][1];
   }
-  // 合计行
-  const feeTotRow = 3 + feeStudents.length;
-  ws.getCell(feeTotRow, N_COL).value = '合计';
-  ws.getCell(feeTotRow, O_COL).value = { formula: `SUM(O3:O${2 + feeStudents.length})` };
+  // 合计行：仅在确有收费学生时写 SUM（学生数据区 O3 起），否则留空避免 O3 自身引用（SUM(O3:O2) 倒序区间）
+  if (feeStudents.length > 0) {
+    const feeTotRow = 3 + feeStudents.length;
+    ws.getCell(feeTotRow, N_COL).value = '合计';
+    ws.getCell(feeTotRow, O_COL).value = { formula: `SUM(O3:O${2 + feeStudents.length})` };
+  }
 
   // 返回汇总区教练行范围（R2 ~ R(1+coaches.length)），供 10 表 G 列引用 I 列教练名 → L 列折算课时。
   return { coachesLastRow: 1 + coaches.length };
@@ -887,7 +1126,7 @@ function fillSheet09(wb, { rows, ctx, rowMap }) {
 
 // ===== 10 课时汇总：B~E=统计周期按自然周（周一~周日）拆分的常规正课折算课时（不含节假补课），
 //      F=早读午练 G=竞赛 H=监考，L 合计自动 =====
-function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary }) {
+function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off }) {
   const ws = wb.getWorksheet('10_课时汇总');
   const START = 3; // 数据区 R3 起
   const TPL_CAPACITY = 66; // 模板预置 66 行（R3~R68），合计行 R69
@@ -938,12 +1177,27 @@ function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary }) {
         }
       }
     }
+    // F 早读午练课时 = SUMIF(03表 A列教师 → DT列总课时)。03 表扩列后 DT 列右移，用 s03.totalHoursCol。
+    // 03 表被关闭时置 0（否则引用已删除的表报错）。
+    if (off.has('03_早午晚')) {
+      ws.getCell(rowIdx, 6).value = 0;
+    } else {
+      const dtCol = s03?.totalHoursCol ?? 'DT';
+      ws.getCell(rowIdx, 6).value = { formula: `SUMIF('03_早午晚'!$A$5:$A$61,${JSON.stringify(name)},'03_早午晚'!$${dtCol}$5:$${dtCol}$61)` };
+    }
     // G 竞赛课时 = 09 表汇总区 I列教练名 → L列总课时（已折算、只含不收费课，收费课不计折算）。
-    // 汇总区教练行 R2 ~ R(compSummary.coachesLastRow)。
-    const compLast = compSummary?.coachesLastRow ?? 11;
-    ws.getCell(rowIdx, 7).value = { formula: `SUMIF('09_竞赛培优'!$I$2:$I$${compLast},${JSON.stringify(name)},'09_竞赛培优'!$L$2:$L$${compLast})` };
+    if (off.has('09_竞赛培优')) {
+      ws.getCell(rowIdx, 7).value = 0;
+    } else {
+      const compLast = compSummary?.coachesLastRow ?? 11;
+      ws.getCell(rowIdx, 7).value = { formula: `SUMIF('09_竞赛培优'!$I$2:$I$${compLast},${JSON.stringify(name)},'09_竞赛培优'!$L$2:$L$${compLast})` };
+    }
     // H 监考课时 = SUMIF(07表 F列教师, J列合计)
-    ws.getCell(rowIdx, 8).value = { formula: `SUMIF('07_监考课时'!$F$2:$F$${jkLastRow},${JSON.stringify(name)},'07_监考课时'!$J$2:$J$${jkLastRow})` };
+    if (off.has('07_监考课时')) {
+      ws.getCell(rowIdx, 8).value = 0;
+    } else {
+      ws.getCell(rowIdx, 8).value = { formula: `SUMIF('07_监考课时'!$F$2:$F$${jkLastRow},${JSON.stringify(name)},'07_监考课时'!$J$2:$J$${jkLastRow})` };
+    }
   }
 
   // 溢出合并时，把第 4 段表头改为「分段4及以后」提示财务该段含多周
@@ -962,7 +1216,7 @@ function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary }) {
     tot.getCell(col).value = { formula: `SUM(${col}${START}:${col}${lastDataRow})` };
   }
 }
-function fillSheet11(wb, { teachers }) {
+function fillSheet11(wb, { teachers, s03, s04, s05, s06, off }) {
   const ws = wb.getWorksheet('11_金额汇总');
   const START = 2; // 数据区 R2 起
   const TPL_CAPACITY = 66; // 模板预置 66 行（R2~R67），合计行 R68
@@ -970,6 +1224,39 @@ function fillSheet11(wb, { teachers }) {
   // B 列名：EA 金额实际含「午练 + 晚练 + 晚晚练」，模板列名只写了晚练+晚晚练，名实不符，这里修正
   ws.getCell(1, 2).value = '午练+晚练+晚晚练补贴';
   ws.getCell(2, 12).value = 'B ← 03_早午晚 EA 列（午练 + 晚练 + 晚晚练金额）';
+
+  // 跨表 SUMIF 引用列随 03/04/05/06 扩列而右移，不能用模板写死的 DT/EA/AF/AN，改用各表返回的新列号
+  const dtCol = s03?.totalAmountCol ?? 'EA'; // 03 总金额列
+  const afCol = s04?.sumCol ?? 'AF';          // 04 合计列
+  const anCol = s06?.totalCol ?? 'AN';        // 06 总计列
+  const ahCol = s05?.sumCol ?? 'AH';          // 05 合计列
+
+  // 列 -> 是否关闭（关闭则置 0，避免引用已删除的表）
+  const colOff = {
+    2: off.has('03_早午晚'),   // B 早午晚
+    3: off.has('06_周末补课'), // C 周末补课
+    4: off.has('04_坐班答疑'), // D 坐班答疑
+    5: off.has('05_值日'),     // E 值日
+    6: off.has('08_私人定制'), // F 私人定制
+    7: off.has('09_竞赛培优'), // G 竞赛补贴
+  };
+
+  teachers.forEach((e, i) => {
+    const rowIdx = START + i;
+    const name = e.teacher_name;
+    // B 早午晚金额 = SUMIF(03 表 A列教师 → 总金额列)
+    ws.getCell(rowIdx, 2).value = colOff[2] ? 0 : { formula: `SUMIF('03_早午晚'!$A$5:$A$61,${JSON.stringify(name)},'03_早午晚'!$${dtCol}$5:$${dtCol}$61)` };
+    // C 周末补课金额 = SUMIF(06 表 A列教师 → 总计列)
+    ws.getCell(rowIdx, 3).value = colOff[3] ? 0 : { formula: `SUMIF('06_周末补课'!$A$4:$A$60,${JSON.stringify(name)},'06_周末补课'!$${anCol}$4:$${anCol}$60)` };
+    // D 坐班答疑金额 = SUMIF(04 表 A列教师 → 合计列)
+    ws.getCell(rowIdx, 4).value = colOff[4] ? 0 : { formula: `SUMIF('04_坐班答疑'!$A$4:$A$60,${JSON.stringify(name)},'04_坐班答疑'!$${afCol}$4:$${afCol}$60)` };
+    // E 值日金额 = SUMIF(05 表 C列姓名 → 合计列)
+    ws.getCell(rowIdx, 5).value = colOff[5] ? 0 : { formula: `SUMIF('05_值日'!$C$5:$C$27,${JSON.stringify(name)},'05_值日'!$${ahCol}$5:$${ahCol}$27)` };
+    // F 私人定制 / G 竞赛补贴：模板预置 SUMIF 引用 08/09 表，关闭时置 0 覆盖
+    if (colOff[6]) ws.getCell(rowIdx, 6).value = 0;
+    if (colOff[7]) ws.getCell(rowIdx, 7).value = 0;
+  });
+
   // 清空超出实际教师数的预置数据行
   const lastDataRow = START + teachers.length - 1;
   clearRange(ws, lastDataRow + 1, 'A', START + TPL_CAPACITY - 1, 'L');
@@ -982,7 +1269,7 @@ function fillSheet11(wb, { teachers }) {
 }
 
 // ===== 12 财务汇总表：直接填值（审核层核心），列由系统字典动态生成 =====
-function fillSheet12(wb, { teachers, fin, rows, ctx }) {
+function fillSheet12(wb, { teachers, fin, rows, ctx, cfg }) {
   const ws = wb.getWorksheet('12_财务汇总表');
   const { cols, colCount } = buildSheet12Cols(ctx, rows);
   const TPL_CAPACITY = 56; // 模板预置 56 行（R2~R57），合计行 R58
@@ -1042,6 +1329,29 @@ function fillSheet12(wb, { teachers, fin, rows, ctx }) {
     else tot.getCell(letter).value = { formula: `SUM(${letter}2:${letter}${lastDataRow})` };
     if (col.kind === 'pay_total') payColLetter = letter; // 记录课酬合计列字母，供 14 表勾稽引用
   });
+
+  // 4) 签字栏 + 备注：财务报表设置里的默认姓名 / 抬头 / 备注文字，追加在合计行之后
+  let r = TOTAL_ROW + 2;
+  const sign = cfg || {};
+  const signs = [
+    ['制表人（教务员）：', sign.sign_maker || ''],
+    ['审核人（教务主任）：', sign.sign_reviewer || ''],
+    ['财务复核：', sign.sign_finance || ''],
+    ['校长审批：', sign.sign_principal || ''],
+  ];
+  for (const [label, name] of signs) {
+    ws.getCell(r, 1).value = label;
+    ws.getCell(r, 2).value = name;
+    r += 1;
+  }
+  if (sign.remark) {
+    r += 1;
+    ws.getCell(r, 1).value = '备注：';
+    for (const line of String(sign.remark).split('\n')) {
+      r += 1;
+      ws.getCell(r, 1).value = line;
+    }
+  }
 
   return { totalRow: TOTAL_ROW, payColLetter };
 }
@@ -1150,4 +1460,79 @@ function fillSheet15(wb, { ctx }) {
   }
 
   return rowMap;
+}
+
+// ===== 16 课务更正：区间内生效的更正单明细（教师/类型/被更正日期/差额/原因/生效日期） =====
+function fillSheet16(wb, { fromDate, toDate }) {
+  const ws = wb.addWorksheet('16_课务更正');
+  // 表头样式
+  const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2F5597' } };
+  const headerFont = { bold: true, color: { argb: 'FFFFFFFF' } };
+  const thinBorder = { style: 'thin', color: { argb: 'FF000000' } };
+  const border = { top: thinBorder, left: thinBorder, bottom: thinBorder, right: thinBorder };
+
+  // 查询：生效日期落在区间内的已生效更正单
+  const rows = db.prepare(`
+    SELECT c.*, t.name AS teacher_name
+    FROM correction_orders c
+    LEFT JOIN teachers t ON t.id = c.teacher_id
+    WHERE c.status = 'approved' AND c.effective_date >= ? AND c.effective_date <= ?
+    ORDER BY c.effective_date, c.id`).all(fromDate, toDate);
+
+  const headers = ['序号', '教师', '课务类型', '被更正日期', '节数差额', '课酬差额(元)', '生效日期', '更正原因'];
+  headers.forEach((h, i) => {
+    const cell = ws.getCell(1, i + 1);
+    cell.value = h;
+    cell.fill = headerFill;
+    cell.font = headerFont;
+    cell.border = border;
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  rows.forEach((c, idx) => {
+    const r = idx + 2;
+    const vals = [
+      idx + 1,
+      c.teacher_name || '-',
+      c.period_type,
+      c.date,
+      c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count,
+      c.delta_pay > 0 ? `+${c.delta_pay}` : c.delta_pay,
+      c.effective_date,
+      c.reason,
+    ];
+    vals.forEach((v, i) => {
+      const cell = ws.getCell(r, i + 1);
+      cell.value = v;
+      cell.border = border;
+      cell.alignment = { vertical: 'middle' };
+    });
+  });
+
+  // 列宽
+  ws.columns = [
+    { width: 6 }, { width: 12 }, { width: 12 }, { width: 14 },
+    { width: 10 }, { width: 14 }, { width: 14 }, { width: 40 },
+  ];
+
+  // 合计行
+  if (rows.length > 0) {
+    const totalRow = rows.length + 2;
+    const t1 = ws.getCell(totalRow, 4);
+    t1.value = '合计';
+    t1.font = { bold: true };
+    t1.border = border;
+    const t2 = ws.getCell(totalRow, 5);
+    t2.value = { formula: `SUM(E2:E${totalRow - 1})` };
+    t2.border = border;
+    t2.font = { bold: true };
+    const t3 = ws.getCell(totalRow, 6);
+    t3.value = { formula: `SUM(F2:F${totalRow - 1})` };
+    t3.border = border;
+    t3.font = { bold: true };
+  } else {
+    const cell = ws.getCell(2, 1);
+    cell.value = '本区间无课务更正';
+    cell.font = { italic: true, color: { argb: 'FF888888' } };
+  }
 }
