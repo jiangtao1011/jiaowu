@@ -320,11 +320,24 @@ export default function Stats() {
   };
 
   // ===== 上课记录操作 =====
-  const adjustInstance = async (id, changeType, toTeacherId) => {
-    if (!(await toast.confirm(changeType === '停课' ? '确定停课？' : '确定代课？', { danger: true }))) return;
+  const adjustInstance = async (id, toTeacherId) => {
+    if (!(await toast.confirm('确定代课？', { danger: true }))) return;
     try {
-      await api.post(`/stats/instance/${id}/adjust`, { change_type: changeType, to_teacher_id: toTeacherId || null });
-      toast.success(changeType === '停课' ? '已停课' : '已代课');
+      await api.post(`/stats/instance/${id}/adjust`, { change_type: '代课', to_teacher_id: toTeacherId || null });
+      toast.success('已代课');
+      load();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+  // 停课：对「事实课」（按次计酬/申报来源）引导走课务更正；计划正课直接停。
+  const stopInstance = async (r) => {
+    const isFactual = ['qna', 'course', 'duty'].includes(r.source) || typePays.some((t) => t.name === r.period_type);
+    const msg = isFactual
+      ? '该课是答疑/晚自习/值日等申报类课务，是否计酬应看「实际是否发生」。停课只是让本条不计酬，建议改用「课务更正」冲销（扣回课酬并留审计痕迹）。仍要停课吗？'
+      : '确定停课？';
+    if (!(await toast.confirm(msg, { danger: true }))) return;
+    try {
+      await api.post(`/stats/instance/${r.id}/adjust`, { change_type: '停课', to_teacher_id: null });
+      toast.success('已停课');
       load();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -786,9 +799,9 @@ export default function Stats() {
                                 </select>
                                 <button className="btn sm primary" onClick={() => {
                                   const sel = document.getElementById(`sub-${r.id}`).value;
-                                  if (sel) adjustInstance(r.id, '代课', Number(sel));
+                                  if (sel) adjustInstance(r.id, Number(sel));
                                 }}>代课</button>
-                                <button className="btn sm danger" onClick={() => adjustInstance(r.id, '停课')}>停课</button>
+                                <button className="btn sm danger" onClick={() => stopInstance(r)}>停课</button>
                                 <button className="btn sm" onClick={() => deleteInstance(r.id)}>删</button>
                               </div>
                             ) : (

@@ -223,14 +223,18 @@ function loadCalendar() {
 }
 
 // 某日期对某年级（grade 可空=全校）应上的「状态 + 星期几 + 补课套号」。
-// 返回 { action: 'skip' | 'normal' | 'makeup' | 'reschedule', dow, makeUpSet }；skip 表示该日该年级不上课。
+// 返回 { action: 'skip' | 'normal' | 'makeup' | 'reschedule', dow, makeUpSet, skipAll }；
+// skip 表示该日该年级不上课。skipAll 区分「全停（放假）」与「只停计划课（停课）」：
+//  - 放假：连进课表的按次计酬事实课（固定排班答疑/晚自习/值日等）也一并停。
+//  - 停课：只停课表派生的计划正课，按次计酬课照常按星期展开计酬（它们是否计酬由申报决定）。
 // normal=照常上课（当天周几）；makeup=补课（补 make_up_for 指向的周几，按节假补课标准计酬）；
 // reschedule=调课（补 make_up_for 指向的周几，但按常规课时计酬）。
 function resolveDay(cal, dateStr, grade) {
   const day = cal.get(dateStr);
   const entry = (day && grade && day.byGrade.get(grade)) || (day && day.all);
-  if (!entry || entry.type === '上课') return { action: 'normal', dow: dowOf(dateStr), makeUpSet: null };
-  if (entry.type === '放假' || entry.type === '停课') return { action: 'skip', dow: null, makeUpSet: null };
+  if (!entry || entry.type === '上课') return { action: 'normal', dow: dowOf(dateStr), makeUpSet: null, skipAll: false };
+  if (entry.type === '放假') return { action: 'skip', dow: null, makeUpSet: null, skipAll: true };
+  if (entry.type === '停课') return { action: 'skip', dow: null, makeUpSet: null, skipAll: false };
   if (entry.type === '补课' || entry.type === '调课') {
     const set = Number.isFinite(Number(entry.make_up_set)) && entry.make_up_set != null && entry.make_up_set !== '' ? Number(entry.make_up_set) : null;
     // 套号型补课：指定了「用第几套」，按当天实际星期几上对应套号课表，make_up_for 可不填。仅「补课」支持套号。
@@ -260,6 +264,8 @@ router.post('/generate', roleRequired(...DIRECTOR_ROLES), (req, res) => {
   if (from_date > to_date) return res.status(400).json({ ok: false, error: '开始日期不能晚于结束日期' });
 
   const cal = loadCalendar();
+  // 按次计酬「事实课」类型集合（晚自习/答疑/晚练/值日等）——它们是否计酬由申报决定，校历「停课」不停它们。
+  const payTypes = new Set(loadContext().periodTypePays.keys());
   // 班级 -> 年级
   const classGrade = new Map(db.prepare('SELECT id, grade FROM classes').all().map((c) => [c.id, c.grade]));
 
@@ -379,7 +385,14 @@ router.post('/generate', roleRequired(...DIRECTOR_ROLES), (req, res) => {
       const grade = classGrade.get(s.class_id);
       if (makeupActive.has(`${date}|${grade ?? ''}`)) continue;
       const r = resolveDay(cal, date, grade);
-      if (r.action === 'skip') continue;
+      if (r.action === 'skip') {
+        // 「停课」（skipAll=false）只停计划正课，放行按次计酬事实课（固定排班答疑/晚自习等），
+        // 它们实际发生与否由申报/更正决定，不随校历停课一刀切。「放假」（skipAll=true）则全停。
+        if (r.skipAll || !payTypes.has(s.period_type)) continue;
+        // 事实课在停课日照常按当天星期展开计酬（视为实际发生，同 normal）
+        if (dowOf(date) === s.day_of_week) expandOne(s, date, null);
+        continue;
+      }
       if (r.dow !== s.day_of_week) continue;
       if (r.action === 'makeup' && r.makeUpSet == null) {
         expandOne(s, date, '节假补课');
