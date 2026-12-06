@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import api, { errMsg } from '../api.js';
+import { useToast } from '../components/feedback.jsx';
+import { DIRECTOR_ROLES } from '../roles.js';
 import MobileTopBar from './MobileTopBar.jsx';
 
 // 当前月份 'YYYY-MM'
@@ -18,8 +20,10 @@ function isMoneyType(t, typePays) {
 
 export default function MobileStats() {
   const { canViewDc, isGradeLeader } = useOutletContext();
+  const toast = useToast();
   const canViewAll = canViewDc || isGradeLeader; // 全体课时：admin/校长/教务主任/教务员 + 年级组长
   const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
+  const canGenerate = DIRECTOR_ROLES.includes(user.role); // 教务主任/admin：一键生成上课记录
   const myTeacherId = user.teacher_id;
   const [data, setData] = useState([]);
   const [types, setTypes] = useState([]);
@@ -35,6 +39,23 @@ export default function MobileStats() {
   const [detail, setDetail] = useState(null); // { teacherId, type }
   const [detailRows, setDetailRows] = useState([]);
   const [expandedTeacher, setExpandedTeacher] = useState(null); // 全体视图展开的教师 id
+  const [generating, setGenerating] = useState(false); // 一键生成上课记录进行中
+
+  // 一键生成上课记录：把固定课表按校历展开到「当月 ~ 今天」的具体日期，重复记录自动跳过。
+  const generateInstances = async () => {
+    const { from, to } = rangeOf();
+    if (!(await toast.confirm(`生成 ${from} ~ ${to} 的上课记录？会先把该区间旧记录清掉再重新展开，已审核的临时申报不受影响。`))) return;
+    setGenerating(true);
+    try {
+      const r = await api.post('/stats/generate', { from_date: from, to_date: to, replace: true });
+      const d = r.data.data;
+      toast.success(`已生成 ${d.created} 条上课记录（跳过 ${d.skipped} 条已有）`);
+      // 刷新当前视图的汇总
+      if (view === 'mine' && myTeacherId) loadSummary(myTeacherId);
+      else if (view === 'all') loadSummary(selTeacher || null);
+    } catch (e) { toast.error(errMsg(e)); }
+    finally { setGenerating(false); }
+  };
 
   // 某月份的统计区间：当月到「今天」，历史月份到「月末」
   const rangeOf = () => {
@@ -175,6 +196,17 @@ export default function MobileStats() {
           <button className="mbtn ghost" style={{ padding: 10, fontSize: 14, background: view === 'standard' ? 'var(--primary-soft)' : 'transparent', border: 'none' }} onClick={() => setView('standard')}>标准/系数</button>
         </div>
       </div>
+
+      {/* 一键生成上课记录（仅教务主任/admin） */}
+      {canGenerate && (
+        <div className="mcard">
+          <div className="mcard-title">课务生成</div>
+          <p className="muted" style={{ fontSize: 12.5, marginTop: 0 }}>把固定课表按校历展开到「{rangeLabel()}」的具体日期，重复记录自动跳过；改课表/校历后点这里刷新计酬。</p>
+          <button className="mbtn primary" style={{ width: '100%' }} onClick={generateInstances} disabled={generating}>
+            {generating ? '生成中…' : '一键生成上课记录'}
+          </button>
+        </div>
+      )}
 
       {/* 月份切换（统计区间） */}
       {(view === 'mine' || view === 'all') && (
