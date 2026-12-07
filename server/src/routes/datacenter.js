@@ -51,7 +51,7 @@ router.get('/', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
     classes: count('SELECT COUNT(*) n FROM classes'),
     teachers: count('SELECT COUNT(*) n FROM teachers WHERE active = 1'),
     users: count('SELECT COUNT(*) n FROM users WHERE active = 1'),
-    month_lessons: count('SELECT COUNT(*) n FROM lesson_instances WHERE cancelled = 0 AND date >= ? AND date <= ?', fromDate, toDate),
+    month_lessons: Math.round((db.prepare('SELECT COALESCE(SUM(unit_count),0) n FROM lesson_instances WHERE cancelled = 0 AND date >= ? AND date <= ?').get(fromDate, toDate).n) * 10) / 10,
     month_weighted: 0,
     month_pay: 0,
     inspections: count('SELECT COUNT(*) n FROM inspections'),
@@ -69,7 +69,7 @@ router.get('/', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
       WHERE li.cancelled = 0 AND li.date >= ? AND li.date <= ?`).all(fromDate, toDate);
     let w = 0, p = 0;
     for (const r of rows) {
-      const { weighted, pay } = computePay(ctx, { ...r, count: 1 });
+      const { weighted, pay } = computePay(ctx, { ...r, count: (r.unit_count ?? 1) });
       w += weighted;
       p += pay;
     }

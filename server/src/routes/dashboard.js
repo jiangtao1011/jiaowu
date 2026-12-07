@@ -63,8 +63,8 @@ router.get('/', (req, res) => {
     work_plans: count('SELECT COUNT(*) n FROM work_plan WHERE date >= ?', today),
   };
 
-  // 今日课务：当天未取消的上课记录 + 当天校历状态
-  const todayLessons = count('SELECT COUNT(*) n FROM lesson_instances WHERE date = ? AND cancelled = 0', today);
+  // 今日课务：当天未取消的上课记录节数（按 unit_count 合计，兼容 0.5 步进）+ 当天校历状态
+  const todayLessons = Math.round((db.prepare('SELECT COALESCE(SUM(unit_count),0) n FROM lesson_instances WHERE date = ? AND cancelled = 0').get(today).n) * 10) / 10;
   const todayCalendar = db.prepare('SELECT date, grade, type, note FROM school_calendar WHERE date = ? ORDER BY COALESCE(grade, \'\')').all(today);
   const todayWorks = db.prepare('SELECT * FROM work_plan WHERE date = ? ORDER BY done, id').all(today);
 
@@ -75,9 +75,9 @@ router.get('/', (req, res) => {
     replies: count("SELECT COUNT(*) n FROM notice_replies WHERE status = 'pending'"),
   };
 
-  // 课务类型构成：时间范围内按 period_type 聚合节数（只统计未取消的记录，不含金额）
+  // 课务类型构成：时间范围内按 period_type 聚合节数（按 unit_count 合计，兼容 0.5 步进）
   const lessonTypeStats = db.prepare(`
-    SELECT COALESCE(NULLIF(period_type, ''), '正课') AS type, COUNT(*) AS count
+    SELECT COALESCE(NULLIF(period_type, ''), '正课') AS type, SUM(unit_count) AS count
     FROM lesson_instances
     WHERE cancelled = 0 AND date >= ? AND date <= ?
     GROUP BY COALESCE(NULLIF(period_type, ''), '正课')
@@ -268,9 +268,9 @@ router.get('/grade-leader', (req, res) => {
   // 本年级待审申报数（按次计酬）
   const pendingQna = count("SELECT COUNT(*) n FROM qna_lessons WHERE status = 'pending' AND grade = ?", managedGrade);
 
-  // 本年级教师本月课时概览（按教师汇总，只统计该年级班级的上课记录）
+  // 本年级教师本月课时概览（按教师汇总，只统计该年级班级的上课记录，节数按 unit_count 合计）
   const rows = db.prepare(`
-    SELECT li.teacher_id, t.name AS teacher_name, COUNT(*) AS total
+    SELECT li.teacher_id, t.name AS teacher_name, SUM(li.unit_count) AS total
     FROM lesson_instances li
     JOIN teachers t ON t.id = li.teacher_id
     JOIN classes c ON c.id = li.class_id

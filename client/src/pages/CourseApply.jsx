@@ -99,6 +99,10 @@ export default function CourseApply() {
   const isCompetition = course?.pay_mode === '固定折算' || course?.pay_mode === '折算'; // 固定折算（监考/竞赛等）
   const chargeable = !!course?.chargeable;               // 本课程是否支持收费（竞赛课）
   const schema = course?.form_schema || [];
+  // 竞赛/培优课：课时数按 0.5 递增（默认 1）；监考等其它固定折算保持整数 ±1
+  const isHalfStep = course?.period_type === '竞赛' || course?.period_type === '培优';
+  const step = isHalfStep ? 0.5 : 1;
+  const minCount = isHalfStep ? 0.5 : 1;
 
   // 学生输入槽位数：一对一=1，一对二=2，一对多=可增删（初始 3）
   const studentSlots = course?.period_type === '一对二' ? 2 : course?.period_type === '一对多' ? null : 1;
@@ -334,9 +338,9 @@ export default function CourseApply() {
               <div className="mapply-field">
                 <label>课时数</label>
                 <div className="mapply-stepper">
-                  <button type="button" onClick={() => setPeriodCount((n) => Math.max(1, n - 1))}>−</button>
+                  <button type="button" onClick={() => setPeriodCount((n) => Math.max(minCount, Math.round((n - step) * 2) / 2))}>−</button>
                   <span>{periodCount}</span>
-                  <button type="button" onClick={() => setPeriodCount((n) => Math.min(12, n + 1))}>+</button>
+                  <button type="button" onClick={() => setPeriodCount((n) => Math.min(12, Math.round((n + step) * 2) / 2))}>+</button>
                 </div>
               </div>
             </>
@@ -356,9 +360,9 @@ export default function CourseApply() {
                 <div className="mapply-field">
                   <label>课时数</label>
                   <div className="mapply-stepper">
-                    <button type="button" onClick={() => setPeriodCount((n) => Math.max(1, n - 1))}>−</button>
+                    <button type="button" onClick={() => setPeriodCount((n) => Math.max(minCount, Math.round((n - step) * 2) / 2))}>−</button>
                     <span>{periodCount}</span>
-                    <button type="button" onClick={() => setPeriodCount((n) => Math.min(12, n + 1))}>+</button>
+                    <button type="button" onClick={() => setPeriodCount((n) => Math.min(12, Math.round((n + step) * 2) / 2))}>+</button>
                   </div>
                   <p className="mapply-form-hint">不收费：按课时数 × 竞赛系数折算，供教学业绩考核。</p>
                 </div>

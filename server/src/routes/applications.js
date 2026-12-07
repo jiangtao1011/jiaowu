@@ -71,6 +71,17 @@ function isCoefficientType(name) {
   return !!db.prepare('SELECT 1 FROM period_type_coefficients WHERE name = ?').get(String(name || '').trim());
 }
 
+// 课程固定折算的课时数收敛：竞赛/培优按 0.5 递增（默认 1，上限 12），其它固定折算（监考等）取正整数。
+function clampCourseCount(periodType, v) {
+  const n = Number(v);
+  const isHalf = periodType === '竞赛' || periodType === '培优';
+  if (isHalf) {
+    const base = Number.isFinite(n) && n > 0 ? n : 1;
+    return Math.min(12, Math.round(base * 2) / 2);
+  }
+  return Math.max(1, Math.round(Number.isFinite(n) ? n : 1) || 1);
+}
+
 // 年级级类型（折算型 + 答疑等未挂班级的按次计酬）未指定班级时，回填该年级虚班 id，保证审核通过能生成上课记录。
 function virtualClassIdForGrade(grade) {
   if (!grade) return null;
@@ -1064,9 +1075,9 @@ router.post('/tasks/:taskId/apply', authRequired, uploadAttachment.array('attach
     // 心理课：每次固定 1 课时
     count = 1;
   } else {
-    // 固定折算（竞赛）：老师自填课时数（period_count 优先，其次 form_data 里的课时数）
+    // 固定折算：竞赛/培优课时数按 0.5 递增（默认 1），监考等其它固定折算保持整数。
     const pc = Number(period_count) || Number(fd.period_count ?? fd.课时数) || 1;
-    count = Math.max(1, pc);
+    count = clampCourseCount(task.period_type, pc);
     unitCount = count;
   }
 
@@ -1227,14 +1238,14 @@ function buildCourseImportRecord(row, ctx, task) {
       fd.students = students;
       return { ok: true, record: { teacher_id: teacherId, form_data: fd, period_count: 1, is_charge: 1, date, class_id: null, period_no: null, subject: null } };
     }
-    // 不收费：课时数
+    // 不收费：课时数（竞赛/培优按 0.5 递增）
     const periodCount = Number(keyOf(row, '课时数', '节数', 'period_count') ?? '');
-    const count = Number.isFinite(periodCount) && periodCount > 0 ? periodCount : 1;
+    const count = clampCourseCount(task.period_type, periodCount);
     return { ok: true, record: { teacher_id: teacherId, form_data: fd, period_count: count, is_charge: 0, date, class_id: null, period_no: null, subject: null } };
   }
 
   const periodCount = Number(keyOf(row, '课时数', '节数', 'period_count') ?? '');
-  const count = Number.isFinite(periodCount) && periodCount > 0 ? periodCount : 1;
+  const count = clampCourseCount(task.period_type, periodCount);
   return { ok: true, record: { teacher_id: teacherId, form_data: fd, period_count: count, date, class_id: null, period_no: null, subject: null } };
 }
 
@@ -1434,7 +1445,7 @@ router.patch('/applications/:id/review', authRequired, roleRequired(...REVIEW_RO
     if (!a.date) {
       return res.status(400).json({ ok: false, error: '该申报缺少上课日期，无法计酬' });
     }
-    const count = Math.max(1, Number(a.period_count) || 1);
+    const count = clampCourseCount(a.period_type, Number(a.period_count) || 1);
 
     // 正课折算：挂填报的具体班级，period_type='正课'，命中 computePay 兜底（学科+班额系数）
     if (a.pay_mode === '正课折算') {
@@ -1477,13 +1488,24 @@ router.patch('/applications/:id/review', authRequired, roleRequired(...REVIEW_RO
           .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, Number(teacher_pay));
         created = 1;
       } else {
-        const insert = db.prepare(`
-          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
-          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1)`);
-        for (let i = 0; i < count; i++) {
-          insert.run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null);
+        // 竞赛/培优：课时数可为 0.5 步进，单条 unit_count=课时数（computePay 折算系数 × 课时数）；
+        // 其它固定折算（监考等）：按整数课时循环生成，每条 unit_count=1。
+        const isHalf = a.period_type === '竞赛' || a.period_type === '培优';
+        if (isHalf) {
+          db.prepare(`
+            INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
+            VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, ?)`)
+            .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, count);
+          created = 1;
+        } else {
+          const insert = db.prepare(`
+            INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
+            VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1)`);
+          for (let i = 0; i < count; i++) {
+            insert.run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null);
+          }
+          created = count;
         }
-        created = count;
       }
     }
   }
