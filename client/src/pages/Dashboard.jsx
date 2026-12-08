@@ -150,7 +150,7 @@ export default function Dashboard() {
           <p className="page-sub">{ROLE_LABELS[user?.role] || user?.role} · {today} {todayWeek}</p>
         </div>
         <div className="card">
-          <div className="card-head"><h3>今日课程</h3><Link to="/schedules" style={{ fontSize: 13 }}>课表 →</Link></div>
+          <div className="card-head"><h3>今日课程</h3><Link to="/schedules" style={{ fontSize: 13 }}>查看课表</Link></div>
           {data.today.lessons > 0
             ? <div className="today-lesson"><div className="tl-num">{data.today.lessons}</div><div className="tl-l">今日上课节数（未取消）</div></div>
             : <p className="muted">今天没有课。</p>}
@@ -164,7 +164,7 @@ export default function Dashboard() {
         </div>
         {data.recentNotices.length > 0 && (
           <div className="card">
-            <div className="card-head"><h3>近期通知</h3><Link to="/notices" style={{ fontSize: 13 }}>全部 →</Link></div>
+            <div className="card-head"><h3>近期通知</h3><Link to="/notices" style={{ fontSize: 13 }}>查看全部</Link></div>
             <div className="notice-list">
               {data.recentNotices.map((n) => (
                 <Link key={n.id} to="/notices" className="notice-row">
@@ -237,7 +237,7 @@ export default function Dashboard() {
       <div className="dash-charts">
         {/* 待办审核构成 */}
         <div className="card">
-          <div className="card-head"><h3>待办审核构成</h3><Link to="/applications" style={{ fontSize: 13 }}>去处理 →</Link></div>
+          <div className="card-head"><h3>待办审核构成</h3><Link to="/applications" style={{ fontSize: 13 }}>去处理</Link></div>
           {todoTotal === 0
             ? <div className="chart-empty ok">✓ 待办已清空</div>
             : (
@@ -254,7 +254,7 @@ export default function Dashboard() {
 
         {/* 课务类型构成 */}
         <div className="card">
-          <div className="card-head"><h3>课务类型构成</h3><Link to="/stats" style={{ fontSize: 13 }}>统计中心 →</Link></div>
+          <div className="card-head"><h3>课务类型构成</h3><Link to="/stats" style={{ fontSize: 13 }}>统计中心</Link></div>
           {typeChart.length === 0
             ? <div className="chart-empty">暂无课务数据</div>
             : (
@@ -293,7 +293,7 @@ export default function Dashboard() {
               {['备课组', '教研组'].map((t) => (
                 <button key={t} className={`btn sm ${inspType === t ? 'primary' : ''}`} onClick={() => setInspType(t)}>{t}</button>
               ))}
-              <Link to="/inspections" style={{ fontSize: 13 }}>常规检查 →</Link>
+              <Link to="/inspections" style={{ fontSize: 13 }}>常规检查</Link>
             </div>
           </div>
           {totalGroups === 0
@@ -352,7 +352,7 @@ export default function Dashboard() {
 
         {/* 今日课务 */}
         <div className="card">
-          <div className="card-head"><h3>今日课务</h3><Link to="/schedules" style={{ fontSize: 13 }}>课表与调课 →</Link></div>
+          <div className="card-head"><h3>今日课务</h3><Link to="/schedules" style={{ fontSize: 13 }}>查看课表</Link></div>
           {data.today.works.length > 0 && (
             <div className="today-works">
               {data.today.works.map((w) => (
@@ -371,7 +371,7 @@ export default function Dashboard() {
       {/* 工作提醒 + 近期通知 */}
       <div className="dash-charts">
         <div className="card">
-          <div className="card-head"><h3>工作提醒</h3><Link to="/stats" style={{ fontSize: 13 }}>日历登记 →</Link></div>
+          <div className="card-head"><h3>工作提醒</h3><Link to="/stats" style={{ fontSize: 13 }}>日历登记</Link></div>
           {data.overdue.length > 0 && (
             <div className="rem-sec">
               <div className="rem-sec-title danger">已逾期</div>
@@ -392,7 +392,7 @@ export default function Dashboard() {
         </div>
 
         <div className="card">
-          <div className="card-head"><h3>近期通知</h3><Link to="/notices" style={{ fontSize: 13 }}>全部 →</Link></div>
+          <div className="card-head"><h3>近期通知</h3><Link to="/notices" style={{ fontSize: 13 }}>查看全部</Link></div>
           <div className="notice-list">
             {data.recentNotices.map((n) => (
               <Link key={n.id} to="/notices" className="notice-row">

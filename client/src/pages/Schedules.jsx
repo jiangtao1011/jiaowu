@@ -197,36 +197,52 @@ function PrintAllSchedulesSheet({ title, days, grades, maxPeriod }) {
 const VERSION_THRESHOLD = 20;
 
 function VersionTimeline({ versions, current, onJump }) {
+  const [expanded, setExpanded] = useState(false);
   if (!versions || versions.length === 0) return null;
   const sorted = [...versions].sort((a, b) => a.effective_from.localeCompare(b.effective_from));
   const cur = current || ''; // '' = 最新
 
+  const isCurrentNode = (v, i) => {
+    const big = v.count >= VERSION_THRESHOLD;
+    if (!big) return false;
+    // 当前日期落在哪个节点「之后」（含该节点起）→ 该节点为活跃起点
+    if (!cur) return i === sorted.filter((x) => x.count >= VERSION_THRESHOLD).length - 1; // 最新=最后一个大节点
+    return v.effective_from <= cur && (!sorted[i + 1] || sorted[i + 1].effective_from > cur);
+  };
+
+  const renderNode = (v, i) => {
+    const big = v.count >= VERSION_THRESHOLD;
+    const gradeList = Object.keys(v.grades || {}).sort();
+    const scopeLabel = gradeList.length === 0 ? '' : gradeList.length >= 3 ? '全校' : gradeList.join('/');
+    return (
+      <button
+        key={v.effective_from}
+        className={`vt-node ${big ? 'big' : 'small'} ${isCurrentNode(v, i) ? 'active' : ''}`}
+        onClick={() => onJump(v.effective_from)}
+        title={`${v.effective_from} 生效${scopeLabel ? ' · ' + scopeLabel : ''} · ${v.count} 条`}
+      >
+        <span className="vt-dot" />
+        <span className="vt-date">{v.effective_from.slice(5)}</span>
+        {big && scopeLabel && <span className="vt-scope">{scopeLabel}</span>}
+      </button>
+    );
+  };
+
+  // 折叠时只显示最近 4 个版本，其余收起；展开显示全部历史
+  const COLLAPSED_COUNT = 4;
+  const visible = expanded ? sorted : sorted.slice(-COLLAPSED_COUNT);
+  const offset = expanded ? 0 : sorted.length - visible.length;
+
   return (
-    <div className="version-timeline">
+    <div className={`version-timeline ${expanded ? 'expanded' : ''}`}>
       <div className="vt-label">课表版本</div>
       <div className="vt-track">
-        {sorted.map((v, i) => {
-          const big = v.count >= VERSION_THRESHOLD;
-          const gradeList = Object.keys(v.grades || {}).sort();
-          const scopeLabel = gradeList.length === 0 ? '' : gradeList.length >= 3 ? '全校' : gradeList.join('/');
-          // 当前日期落在哪个节点「之后」（含该节点起）→ 该节点为活跃起点
-          const isCurrentNode = big && (() => {
-            if (!cur) return i === sorted.filter((x) => x.count >= VERSION_THRESHOLD).length - 1; // 最新=最后一个大节点
-            return v.effective_from <= cur && (!sorted[i + 1] || sorted[i + 1].effective_from > cur);
-          })();
-          return (
-            <button
-              key={v.effective_from}
-              className={`vt-node ${big ? 'big' : 'small'} ${isCurrentNode ? 'active' : ''}`}
-              onClick={() => onJump(v.effective_from)}
-              title={`${v.effective_from} 生效${scopeLabel ? ' · ' + scopeLabel : ''} · ${v.count} 条`}
-            >
-              <span className="vt-dot" />
-              <span className="vt-date">{v.effective_from.slice(5)}</span>
-              {big && scopeLabel && <span className="vt-scope">{scopeLabel}</span>}
-            </button>
-          );
-        })}
+        {!expanded && sorted.length > COLLAPSED_COUNT && (
+          <button className="vt-toggle" onClick={() => setExpanded(true)}>
+            展开全部 {sorted.length} 版
+          </button>
+        )}
+        {visible.map((v, i) => renderNode(v, i + offset))}
         <button
           className={`vt-node latest ${!cur ? 'active' : ''}`}
           onClick={() => onJump('')}
@@ -236,6 +252,9 @@ function VersionTimeline({ versions, current, onJump }) {
           <span className="vt-date">最新</span>
         </button>
       </div>
+      {expanded && (
+        <button className="vt-toggle" onClick={() => setExpanded(false)}>收起</button>
+      )}
     </div>
   );
 }
@@ -1022,13 +1041,19 @@ export default function Schedules() {
 
       {error && <div className="alert error">{error}</div>}
 
-      <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <h3 style={{ margin: 0 }}>课表</h3>
-        <div className="toolbar" style={{ marginBottom: 0 }}>
-          <button className="btn" onClick={() => setSwapPeriods(true)}>整节对调</button>
-          <button className="btn" onClick={() => setShowAddSingle(true)}>补录课程</button>
-          <button className="btn" onClick={openPrintAllSchedules}>打印总课表</button>
-          <button className="btn primary" onClick={() => setShowImport(true)}>导入课表</button>
+      <div className="card">
+        <div className="card-head" style={{ marginBottom: 12 }}>
+          <div className="seg-switch" style={{ marginBottom: 0 }}>
+            <button className={`seg-btn ${view === 'grid' ? 'on' : ''}`} onClick={() => setView('grid')}>课表视图</button>
+            <button className={`seg-btn ${view === 'makeup' ? 'on' : ''}`} onClick={() => setView('makeup')}>补课课表</button>
+            <button className={`seg-btn ${view === 'changes' ? 'on' : ''}`} onClick={() => setView('changes')}>课务调整</button>
+          </div>
+          <div className="toolbar" style={{ marginBottom: 0 }}>
+            <button className="btn" onClick={() => setSwapPeriods(true)}>整节对调</button>
+            <button className="btn" onClick={() => setShowAddSingle(true)}>补录课程</button>
+            <button className="btn" onClick={openPrintAllSchedules}>打印总课表</button>
+            <button className="btn primary" onClick={() => setShowImport(true)}>导入课表</button>
+          </div>
         </div>
       </div>
 
@@ -1226,31 +1251,29 @@ export default function Schedules() {
       )}
 
       <div className="card">
-        <div className="card-head">
-          <div className="toolbar" style={{ marginBottom: 0 }}>
-            <button className={`btn ${view === 'grid' ? 'primary' : ''}`} onClick={() => setView('grid')}>课表视图</button>
-            <button className={`btn ${view === 'makeup' ? 'primary' : ''}`} onClick={() => setView('makeup')}>补课课表</button>
-            <button className={`btn ${view === 'changes' ? 'primary' : ''}`} onClick={() => setView('changes')}>课务调整</button>
-          </div>
-        </div>
-
         {view === 'grid' && (
           <>
             <div className="toolbar">
-              <select value={grade} onChange={(e) => { setGrade(e.target.value); setFocusClass(''); setClassId(''); }} style={{ width: 130 }}>
-                <option value="">全部年级</option>
-                {grades.map((g) => <option key={g} value={g}>{g}</option>)}
-              </select>
-              <select value={term} onChange={(e) => setTerm(e.target.value)} style={{ width: 150 }}>
-                <option value="">全部时段</option>
-                {TERMS.map((t) => <option key={t} value={t}>{t}</option>)}
-              </select>
+              <div className="tb-group">
+                <span className="tb-label">筛选</span>
+                <select value={grade} onChange={(e) => { setGrade(e.target.value); setFocusClass(''); setClassId(''); }} style={{ width: 130 }}>
+                  <option value="">全部年级</option>
+                  {grades.map((g) => <option key={g} value={g}>{g}</option>)}
+                </select>
+                <select value={term} onChange={(e) => setTerm(e.target.value)} style={{ width: 150 }}>
+                  <option value="">全部时段</option>
+                  {TERMS.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <span className="tb-divider" />
+              <div className="tb-group">
+                <span className="tb-label">视图</span>
+                <button className={`btn sm ${!asOf && !compareMode ? 'primary' : ''}`} onClick={() => { setAsOf(''); setCompareMode(false); setCompareBase(''); }} title="显示当前最新课表">最新</button>
+                <button className={`btn sm ${asOf === todayStr() && !compareMode ? 'primary' : ''}`} onClick={() => { setCompareMode(false); setAsOf(todayStr()); }}>今天</button>
+                <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} title="课表快照日期（留空=最新）" />
+                <button className={`btn sm ${compareMode ? 'primary' : ''}`} onClick={() => setCompareMode(!compareMode)} title="对比两个日期的课表差异">对比</button>
+              </div>
               <span className="spacer" />
-              {/* 日期控件组 */}
-              <button className={`btn sm ${!asOf && !compareMode ? 'primary' : ''}`} onClick={() => { setAsOf(''); setCompareMode(false); setCompareBase(''); }} title="显示当前最新课表">最新</button>
-              <button className={`btn sm ${asOf === todayStr() && !compareMode ? 'primary' : ''}`} onClick={() => { setCompareMode(false); setAsOf(todayStr()); }}>今天</button>
-              <input type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} title="课表快照日期（留空=最新）" />
-              <button className={`btn sm ${compareMode ? 'primary' : ''}`} onClick={() => setCompareMode(!compareMode)} title="对比两个日期的课表差异">对比</button>
             </div>
 
             {compareMode && (

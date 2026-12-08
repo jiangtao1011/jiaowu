@@ -138,7 +138,7 @@ export default function NoticeView() {
                 <div className="n-sec-label">附件（{notice.attachments.length}）</div>
                 {notice.attachments.map((a) => (
                   <button key={a.id} className="n-attach-item" onClick={() => download(a.id, a.filename)}>
-                    <span className="n-attach-icon">📎</span>
+                    <span className="n-attach-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21.4 11.05 12.25 20.2a5.5 5.5 0 0 1-7.78-7.78l9.15-9.15a3.7 3.7 0 0 1 5.23 5.23l-9.15 9.15a1.9 1.9 0 0 1-2.68-2.68l8.6-8.6" /></svg></span>
                     <span className="n-attach-name">{a.filename}</span>
                     <span className="n-attach-size">{Math.max(1, Math.round(a.size / 1024))} KB</span>
                     <span className="n-attach-down">下载</span>

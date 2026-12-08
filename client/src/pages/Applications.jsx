@@ -1038,7 +1038,7 @@ export default function Applications() {
                       {a.attachments?.length > 0 && (
                         <div className="att-links" style={{ marginTop: 4 }}>
                           {a.attachments.map((att) => (
-                            <button key={att.id} className="btn ghost sm" onClick={() => previewAttachment(att)} title={att.filename}>📎 {att.filename || '附件'}</button>
+                            <button key={att.id} className="btn ghost sm" onClick={() => previewAttachment(att)} title={att.filename}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21.4 11.05 12.25 20.2a5.5 5.5 0 0 1-7.78-7.78l9.15-9.15a3.7 3.7 0 0 1 5.23 5.23l-9.15 9.15a1.9 1.9 0 0 1-2.68-2.68l8.6-8.6" /></svg> {att.filename || '附件'}</button>
                           ))}
                         </div>
                       )}
@@ -1233,7 +1233,7 @@ export default function Applications() {
                         <div className="duty-report-atts">
                           {r.attachments.map((att) => (
                             <button key={att.id} className="duty-report-att" onClick={() => previewDutyAtt(att)} title={att.filename}>
-                              <span className="duty-report-att-ico">🖼</span>
+                              <span className="duty-report-att-ico"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></svg></span>
                               <span className="duty-report-att-name">{att.filename || '截图'}</span>
                             </button>
                           ))}
