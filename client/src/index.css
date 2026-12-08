@@ -475,6 +475,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .score-total strong { font-size: 22px; color: var(--primary); font-weight: 700; font-variant-numeric: tabular-nums; }
 .score-total em { color: var(--muted); font-style: normal; font-size: 13px; }
 
+/* 提交打分：未达标时得分区红标，提示检查员该次检查是否达标 */
+.score-total.score-total-fail { background: var(--danger-soft); }
+.score-total.score-total-fail strong { color: var(--danger); }
+.score-total.score-total-fail em { color: var(--danger-strong); }
+
 /* 打分快捷按钮（一键满分/优秀…，及每维度快捷档位） */
 .score-quick-all { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .score-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -497,6 +502,13 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
   font-weight: 700; font-size: 13.5px; font-variant-numeric: tabular-nums;
 }
 .score-chip em { font-style: normal; font-weight: 400; color: var(--muted); font-size: 11.5px; }
+
+/* 未达标红标：得分胶囊、行、数字 */
+.score-chip.score-fail { background: var(--danger-soft); color: var(--danger); }
+.score-chip.score-fail em { color: var(--danger-strong); }
+tr.row-fail td { background: var(--danger-soft); }
+tr.row-fail:hover td { background: var(--danger-soft); }
+.num-fail { color: var(--danger); font-weight: 700; }
 
 /* 详情弹层 */
 .detail-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 2px 0 12px; }
@@ -2290,6 +2302,18 @@ a.kpi-link:hover .kpi-card { border-color: var(--primary-300); }
 
 .chart-wrap { width: 100%; }
 .chart-empty { display: flex; align-items: center; justify-content: center; height: 160px; color: var(--muted); font-size: 13px; background: var(--bg); border-radius: var(--radius-sm); }
+
+/* 环形图中心文字（达标率等关键值） */
+.donut-wrap { display: flex; align-items: center; justify-content: center; }
+.donut-wrap .recharts-wrapper { position: absolute; inset: 0; }
+.donut-center { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -52%); text-align: center; pointer-events: none; }
+.donut-center-v { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--text); }
+.donut-center-l { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+/* 横向条形排行：组多时内部滚动，固定最大高度 */
+.bar-scroll { max-height: 360px; overflow-y: auto; }
+.bar-scroll::-webkit-scrollbar { width: 8px; }
+.bar-scroll::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
 .chart-skeleton { background: linear-gradient(90deg, var(--bg) 25%, var(--skeleton-mid) 37%, var(--bg) 63%); background-size: 400% 100%; animation: skeleton 1.4s ease infinite; border-radius: var(--radius-sm); }
 @keyframes skeleton { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
 

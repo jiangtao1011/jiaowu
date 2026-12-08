@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import api, { errMsg } from '../api.js';
 import { useToast } from '../components/feedback.jsx';
+import { KpiCard, DonutChart, BubbleChart, CHART_COLORS } from '../components/charts.jsx';
 import { INSPECTION_CONFIG_ROLES, INSPECTION_SUBMIT_ROLES } from '../roles.js';
 
 const DAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -436,12 +437,81 @@ export default function Inspections() {
   // 下钻到记录列表
   const drillTeacher = (tid) => { setFTeacher(String(tid)); setTab('list'); };
 
+  // ===== 统计可视化：KPI + 图表数据 =====
+  const statTotalCount = useMemo(() => statTeachers.reduce((s, r) => s + (r.count || 0), 0), [statTeachers]);
+  const statAvgScore = useMemo(() => {
+    const scored = statTeachers.filter((r) => r.avg_score != null);
+    return scored.length ? Math.round((scored.reduce((s, r) => s + r.avg_score, 0) / scored.length) * 10) / 10 : null;
+  }, [statTeachers]);
+  // 组达标率 / 覆盖率（有值组平均）
+  const statGroupPass = useMemo(() => {
+    const gs = statGroups.filter((g) => g.pass_rate != null);
+    return gs.length ? Math.round((gs.reduce((s, g) => s + g.pass_rate, 0) / gs.length) * 10) / 10 : null;
+  }, [statGroups]);
+  const statGroupCover = useMemo(() => {
+    const gs = statGroups.filter((g) => g.coverage != null);
+    return gs.length ? Math.round((gs.reduce((s, g) => s + g.coverage, 0) / gs.length) * 10) / 10 : null;
+  }, [statGroups]);
+  // 达标环形图：全体教师中「个人均分 ≥ 达标线」的占比
+  const passDonut = useMemo(() => {
+    const scored = statTeachers.filter((r) => r.avg_score != null);
+    const passed = scored.filter((r) => r.avg_score >= passLine).length;
+    const pct = scored.length ? Math.round((passed / scored.length) * 100) : null;
+    return {
+      data: [
+        { name: '达标', value: passed },
+        { name: '未达标', value: scored.length - passed },
+      ],
+      pct,
+    };
+  }, [statTeachers, passLine]);
+  // 教研组达标气泡图：X=组平均分（连续），Y=达标率（离散三档），气泡大小=平均分
+  // 达标线画在 X 轴（平均分 = passLine 的垂直线）。
+  // 蜂群抖动：同 (整数平均分, 达标率) 桶内的点，按序号在 Y 方向均匀排开，保证不重叠。
+  const groupBubble = useMemo(() => {
+    const points = statGroups
+      .filter((g) => g.type === '教研组' && g.avg_score != null && g.pass_rate != null)
+      .map((g) => ({
+        name: g.name,
+        x: Math.round(g.avg_score * 10) / 10,
+        y: g.pass_rate,
+        z: g.avg_score,
+        color: g.avg_score < passLine ? CHART_COLORS[6] : CHART_COLORS[0],
+      }));
+    // 按 (整数平均分, 达标率) 分桶
+    const bucketCount = new Map();
+    for (const p of points) {
+      const k = `${Math.round(p.x)}|${p.y}`;
+      const n = bucketCount.get(k) || 0;
+      bucketCount.set(k, n + 1);
+      p._seq = n;
+      p._bucket = k;
+    }
+    for (const p of points) {
+      p.rawX = p.x;
+      p.rawY = p.y;
+      const count = bucketCount.get(p._bucket);
+      if (count > 1) {
+        // 同桶内线性 Y 排开：第 seq 个点偏移 (seq - (count-1)/2) * 间距
+        // 间距 = 达标率轴上一档的 0.25（约 12.5），足够放 22 个点错开
+        const step = 8;
+        p.y = Math.round((p.y + (p._seq - (count - 1) / 2) * step) * 10) / 10;
+      }
+      p._count = count;
+    }
+    return points;
+  }, [statGroups, passLine]);
+
   // 列表过滤
+  const [fPass, setFPass] = useState(''); // ''=全部 | 'pass'=达标 | 'fail'=未达标
   const filteredRecords = records.filter((r) =>
     (!fDate || r.lesson_date === fDate) &&
     (!fClass || String(r.class_id) === fClass) &&
     (!fTeacher || String(r.teacher_id) === fTeacher) &&
-    (!fCategory || String(r.category_id) === fCategory));
+    (!fCategory || String(r.category_id) === fCategory) &&
+    (fPass === '' || (r.score_total != null && r.score_max > 0
+      ? (fPass === 'pass' ? (r.score_total / r.score_max * 100 >= passLine) : (r.score_total / r.score_max * 100 < passLine))
+      : fPass === 'fail')));
 
   const categoryBadge = (name) => (name === '课堂常规' ? 'ok' : name === '教学常规' ? 'info' : 'warn');
 
@@ -480,6 +550,11 @@ export default function Inspections() {
             <select value={fTeacher} onChange={(e) => setFTeacher(e.target.value)}>
               <option value="">全部教师</option>
               {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <select value={fPass} onChange={(e) => setFPass(e.target.value)} title="按达标情况筛选">
+              <option value="">全部达标情况</option>
+              <option value="pass">达标</option>
+              <option value="fail">未达标</option>
             </select>
           </div>
           <div className="table-wrap insp-desktop">
@@ -523,7 +598,9 @@ export default function Inspections() {
                             </td>
                             <td>
                               {r.score_total != null
-                                ? <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>
+                                ? (r.score_max > 0 && (r.score_total / r.score_max * 100) < passLine
+                                  ? <span className="score-chip score-fail">{r.score_total}<em> / {r.score_max} · 未达标</em></span>
+                                  : <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>)
                                 : <span className="muted">-</span>}
                             </td>
                             <td>{r.checker_name || '-'}</td>
@@ -572,7 +649,9 @@ export default function Inspections() {
                       <div className="insp-item-foot">
                         <span className="muted">{r.lesson_date || ''} · {r.checker_name || ''}</span>
                         {r.score_total != null
-                          ? <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>
+                          ? (r.score_max > 0 && (r.score_total / r.score_max * 100) < passLine
+                            ? <span className="score-chip score-fail">{r.score_total}<em> / {r.score_max} · 未达标</em></span>
+                            : <span className="score-chip">{r.score_total}<em> / {r.score_max}</em></span>)
                           : <span className="muted">未打分</span>}
                       </div>
                     </div>
@@ -735,9 +814,9 @@ export default function Inspections() {
                   {Number(d.weight) !== 1 && <span className="score-weight">权重 ×{d.weight}</span>}
                 </div>
               ))}
-              <div className="score-total">
+              <div className={`score-total ${scoreMax > 0 && (scoreTotal / scoreMax * 100) < passLine ? 'score-total-fail' : ''}`}>
                 得分 <strong>{Math.round(scoreTotal * 10) / 10}</strong>
-                <em> / {Math.round(scoreMax * 10) / 10}</em>
+                <em> / {Math.round(scoreMax * 10) / 10}{scoreMax > 0 && (scoreTotal / scoreMax * 100) < passLine ? ' · 未达标' : ''}</em>
               </div>
             </div>
           )}
@@ -774,20 +853,42 @@ export default function Inspections() {
             <button className={`btn sm ${statMode === 'groups' ? 'primary' : ''}`} onClick={() => setStatMode('groups')}>按备课组/教研组</button>
           </div>
 
+          {/* 监控概览：KPI + 达标环形图 + 组达标率排行 */}
+          <div className="kpi-grid mt">
+            <KpiCard value={statTotalCount} label="检查总次数" color="var(--primary)" icon="检" />
+            <KpiCard value={statAvgScore ?? '—'} label="教师平均分" color="var(--info)" icon="均" />
+            <KpiCard value={statGroupPass != null ? `${statGroupPass}%` : '—'} label="组达标率" color="var(--ok)" icon="达" />
+            <KpiCard value={statGroupCover != null ? `${statGroupCover}%` : '—'} label="检查覆盖率" color="var(--warn)" icon="覆" />
+          </div>
+
+          <div className="dash-charts mt">
+            <div className="card" style={{ marginBottom: 0 }}>
+              <h3>达标情况（个人均分 ≥ {passLine} 分）</h3>
+              <DonutChart data={passDonut.data} colors={[CHART_COLORS[0], CHART_COLORS[6]]} height={200} unit="人" centerLabel={{ value: passDonut.pct != null ? `${passDonut.pct}%` : '—', label: '达标率' }} />
+            </div>
+            <div className="card" style={{ marginBottom: 0 }}>
+              <h3>教研组达标分布（气泡大小 = 平均分）</h3>
+              <BubbleChart data={groupBubble} passLine={passLine} height={200} />
+            </div>
+          </div>
+
           {statMode === 'teachers' && (
             <div className="table-wrap mt">
               <table>
                 <thead><tr><th>教师</th><th>学科</th><th>检查次数</th><th>平均分</th><th style={{ width: 70 }}>操作</th></tr></thead>
                 <tbody>
-                  {statTeachers.map((r) => (
-                    <tr key={r.teacher_id}>
-                      <td>{r.teacher_name}</td>
-                      <td>{r.subject || '-'}</td>
-                      <td>{r.count}</td>
-                      <td>{r.avg_score != null ? <span className="score-chip">{r.avg_score}</span> : <span className="muted">-</span>}</td>
-                      <td><button className="btn sm" onClick={() => drillTeacher(r.teacher_id)}>记录</button></td>
-                    </tr>
-                  ))}
+                  {[...statTeachers].sort((a, b) => (a.avg_score ?? 999) - (b.avg_score ?? 999)).map((r) => {
+                    const fail = r.avg_score != null && r.avg_score < passLine;
+                    return (
+                      <tr key={r.teacher_id} className={fail ? 'row-fail' : ''}>
+                        <td>{r.teacher_name}{fail && <span className="badge danger" style={{ marginLeft: 6 }}>未达标</span>}</td>
+                        <td>{r.subject || '-'}</td>
+                        <td>{r.count}</td>
+                        <td>{r.avg_score != null ? <span className={`score-chip ${fail ? 'score-fail' : ''}`}>{r.avg_score}</span> : <span className="muted">-</span>}</td>
+                        <td><button className="btn sm" onClick={() => drillTeacher(r.teacher_id)}>记录</button></td>
+                      </tr>
+                    );
+                  })}
                   {statTeachers.length === 0 && <tr><td colSpan={5} className="muted">暂无数据</td></tr>}
                 </tbody>
               </table>
@@ -799,15 +900,17 @@ export default function Inspections() {
               <table>
                 <thead><tr><th>组名</th><th>类型</th><th>人数</th><th>已检</th><th>平均分</th><th>达标率</th><th>覆盖率</th><th style={{ width: 70 }}>操作</th></tr></thead>
                 <tbody>
-                  {statGroups.map((g) => (
+                  {[...statGroups].sort((a, b) => (a.pass_rate ?? 999) - (b.pass_rate ?? 999)).map((g) => {
+                    const fail = g.pass_rate != null && g.pass_rate < passLine;
+                    return (
                     <React.Fragment key={g.key}>
-                      <tr>
+                      <tr className={fail ? 'row-fail' : ''}>
                         <td>{g.name}{g.leader_name ? <span className="muted">（组长 {g.leader_name}）</span> : null}{g.is_auto ? <span className="muted"> 自动</span> : <span className="badge warn">手动</span>}</td>
                         <td>{g.type}</td>
                         <td>{g.teacher_count}</td>
                         <td>{g.checked_count}</td>
                         <td>{g.avg_score != null ? <span className="score-chip">{g.avg_score}</span> : <span className="muted">-</span>}</td>
-                        <td>{g.pass_rate != null ? `${g.pass_rate}%` : '-'}</td>
+                        <td>{g.pass_rate != null ? <span className={fail ? 'num-fail' : ''}>{g.pass_rate}%</span> : '-'}</td>
                         <td>{g.coverage != null ? `${g.coverage}%` : '-'}</td>
                         <td><button className="btn sm" onClick={() => setGroupExpand(groupExpand === g.key ? null : g.key)}>成员</button></td>
                       </tr>
@@ -824,7 +927,7 @@ export default function Inspections() {
                               return members.length ? (
                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: '6px 0' }}>
                                   {members.map((m, i) => (
-                                    <span key={i} className="badge neutral">{m.name} {m.avg != null ? `${m.avg}分(${m.cnt}次)` : '未检'}</span>
+                                    <span key={i} className={`badge ${m.avg != null && m.avg < passLine ? 'danger' : 'neutral'}`}>{m.name} {m.avg != null ? `${m.avg}分(${m.cnt}次)` : '未检'}</span>
                                   ))}
                                 </div>
                               ) : '暂无成员';
@@ -833,7 +936,8 @@ export default function Inspections() {
                         </tr>
                       )}
                     </React.Fragment>
-                  ))}
+                    );
+                  })}
                   {statGroups.length === 0 && <tr><td colSpan={8} className="muted">暂无数据</td></tr>}
                 </tbody>
               </table>
