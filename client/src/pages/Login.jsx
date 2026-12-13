@@ -72,6 +72,9 @@ export default function Login({ onLogin }) {
         <button className="btn primary" style={{ width: '100%', justifyContent: 'center' }} disabled={loading}>
           {loading ? '登录中…' : '登录'}
         </button>
+        <div style={{ textAlign: 'center', marginTop: 14 }}>
+          <a href="/parent-apply" style={{ fontSize: 13, color: 'var(--muted)' }}>家长申请私人定制课程 ›</a>
+        </div>
       </form>
     </div>
   );

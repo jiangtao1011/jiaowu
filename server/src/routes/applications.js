@@ -913,13 +913,15 @@ function courseShare(req, task) {
   };
 }
 
-// 申报任务列表（含填报人数）
+// 申报任务列表（仅教务手动建的课程；家长申请/老师发起的专属课程在各专属 tab 里管理）
 router.get('/tasks', authRequired, (req, res) => {
   const rows = db.prepare(`
     SELECT t.*,
       (SELECT COUNT(*) FROM applications a WHERE a.task_id = t.id) AS apply_count,
       (SELECT COUNT(*) FROM applications a WHERE a.task_id = t.id AND a.status = 'pending') AS pending_count
-    FROM application_tasks t ORDER BY t.id DESC`).all();
+    FROM application_tasks t
+    WHERE t.source IS NULL OR t.source = 'manual'
+    ORDER BY t.id DESC`).all();
   return res.json({ ok: true, data: rows.map((t) => ({
     ...t,
     form_schema: parseJSON(t.form_schema, []),
@@ -927,22 +929,35 @@ router.get('/tasks', authRequired, (req, res) => {
   })) });
 });
 
-// 我的可填报课程（手机端课程填报列表）：所有登录用户可见全部课程。
-// 返回精简字段，供移动端卡片列表用；点课程跳 /course/:share_token 填报。
+// 我的可填报课程（手机端课程填报列表）：
+// - assigned_teacher_id 为空 = 全体可填（教务发的任务）
+// - assigned_teacher_id 非空 = 仅指定老师可填（家长申请生成的专属任务）
+// 老师发起的计划（source=teacher）也在这里返回，带 status/学生名单/确认进度/确认链接，供移动端折叠展示。
 router.get('/my-tasks', authRequired, (req, res) => {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
   const today = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const myTeacherId = req.user.teacher_id ?? null;
   const rows = db.prepare(`
-    SELECT id, title, pay_mode, period_type, subject, grade, deadline, chargeable, share_token
+    SELECT id, title, pay_mode, period_type, subject, grade, deadline, chargeable, share_token, assigned_teacher_id, source, status, student_list, lesson_count
     FROM application_tasks
-    ORDER BY id`).all();
+    WHERE assigned_teacher_id IS NULL
+       OR (assigned_teacher_id IS NOT NULL AND assigned_teacher_id = ?)
+    ORDER BY id`).all(myTeacherId ?? -1);
   const data = rows.map((t) => {
     const expired = t.deadline != null && t.deadline < today;
+    const students = parseJSON(t.student_list, []);
+    const confirmedCount = t.source === 'teacher'
+      ? db.prepare('SELECT COUNT(*) c FROM teacher_custom_confirmations WHERE task_id = ?').get(t.id).c
+      : 0;
     return {
       id: t.id, title: t.title, pay_mode: t.pay_mode, period_type: t.period_type,
       subject: t.subject, grade: t.grade, deadline: t.deadline, chargeable: !!t.chargeable,
       share_token: t.share_token, expired,
+      assigned_teacher_id: t.assigned_teacher_id, source: t.source,
+      status: t.status, lesson_count: t.lesson_count,
+      student_list: students, confirmed_count: confirmedCount,
+      confirm_url: t.source === 'teacher' && t.share_token ? `${publicBase(req)}/confirm/${t.share_token}` : '',
     };
   });
   return res.json({ ok: true, data });
@@ -973,6 +988,145 @@ router.post('/tasks', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) 
   const task = db.prepare('SELECT * FROM application_tasks WHERE id = ?').get(info.lastInsertRowid);
   logAudit(req.user.id, 'create_application_task', `application_tasks:${info.lastInsertRowid}`, `创建课程 ${title}（${mode}·${mode === '正课折算' ? subject : period_type}）`);
   return res.json({ ok: true, data: { id: Number(info.lastInsertRowid), ...courseShare(req, task) } });
+});
+
+// ===== 家长私人定制申请审核（教务主任）=====
+
+// 申请列表（可按状态筛选）
+router.get('/parent-requests', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const status = req.query.status;
+  const rows = status
+    ? db.prepare(`
+        SELECT p.*, t.name AS teacher_name, t.subject AS teacher_subject
+        FROM parent_custom_requests p
+        LEFT JOIN teachers t ON t.id = p.teacher_id
+        WHERE p.status = ? ORDER BY p.id DESC`).all(status)
+    : db.prepare(`
+        SELECT p.*, t.name AS teacher_name, t.subject AS teacher_subject
+        FROM parent_custom_requests p
+        LEFT JOIN teachers t ON t.id = p.teacher_id
+        ORDER BY p.id DESC`).all();
+  return res.json({ ok: true, data: rows });
+});
+
+// 通过：生成专属课程任务（仅指定老师可填），回填 task_id
+router.post('/parent-requests/:id/approve', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const id = Number(req.params.id);
+  const reqRow = db.prepare('SELECT * FROM parent_custom_requests WHERE id = ?').get(id);
+  if (!reqRow) return res.status(404).json({ ok: false, error: '申请不存在' });
+  if (reqRow.status !== 'pending') return res.status(400).json({ ok: false, error: '该申请已处理，无法重复通过' });
+
+  const teacher = db.prepare('SELECT id, name, subject FROM teachers WHERE id = ?').get(reqRow.teacher_id);
+  if (!teacher) return res.status(400).json({ ok: false, error: '指定的老师已不存在' });
+
+  // 生成专属课程任务：按次计酬，assigned_teacher_id = 指定老师，source = parent
+  const title = `家长申请 · ${reqRow.student_name} · ${reqRow.subject}（${reqRow.period_type}）`;
+  const share_token = crypto.randomBytes(12).toString('hex');
+  const info = db.prepare(`
+    INSERT INTO application_tasks
+      (title, filler_role, form_schema, pay_mode, period_type, subject, grade, share_token, chargeable, assigned_teacher_id, source, created_by)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(title, '教师', JSON.stringify([]), '按次计酬', reqRow.period_type, reqRow.subject, null, share_token,
+      0, reqRow.teacher_id, 'parent', req.user.id);
+
+  const taskId = Number(info.lastInsertRowid);
+  db.prepare('UPDATE parent_custom_requests SET status = ?, task_id = ?, reviewed_by = ?, reviewed_at = ?, review_note = ? WHERE id = ?')
+    .run('approved', taskId, req.user.id, new Date().toISOString(), null, id);
+
+  logAudit(req.user.id, 'approve_parent_custom_request', `parent_custom_requests:${id}`, `通过家长申请（学生 ${reqRow.student_name}，指定 ${teacher.name}），生成专属任务 ${taskId}`);
+  return res.json({ ok: true, data: { id, task_id: taskId } });
+});
+
+// 驳回（填理由）
+router.post('/parent-requests/:id/reject', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const id = Number(req.params.id);
+  const reqRow = db.prepare('SELECT * FROM parent_custom_requests WHERE id = ?').get(id);
+  if (!reqRow) return res.status(404).json({ ok: false, error: '申请不存在' });
+  if (reqRow.status !== 'pending') return res.status(400).json({ ok: false, error: '该申请已处理，无法重复驳回' });
+
+  const note = String(req.body?.review_note || '').trim();
+  if (!note) return res.status(400).json({ ok: false, error: '请填写驳回理由' });
+
+  db.prepare('UPDATE parent_custom_requests SET status = ?, reviewed_by = ?, reviewed_at = ?, review_note = ? WHERE id = ?')
+    .run('rejected', req.user.id, new Date().toISOString(), note, id);
+  logAudit(req.user.id, 'reject_parent_custom_request', `parent_custom_requests:${id}`, `驳回家长申请（${reqRow.student_name}）：${note}`);
+  return res.json({ ok: true, data: { id } });
+});
+
+// ===== 老师发起的私人定制（一对二/一对多）：老师发起计划 → 教务审核 → 家长确认 → 填报计酬 =====
+
+// 老师发起一对二/一对多课程计划
+router.post('/teacher-tasks', authRequired, (req, res) => {
+  const teacherId = req.user.teacher_id ?? null;
+  if (!teacherId) return res.status(400).json({ ok: false, error: '你的账号尚未绑定教师档案，无法发起' });
+
+  // 学科自动取老师本人任教的主要学科，不信任前端传值（防止自由选择其它学科）
+  const teacher = db.prepare('SELECT name, subject FROM teachers WHERE id = ?').get(teacherId);
+  if (!teacher) return res.status(400).json({ ok: false, error: '教师档案不存在' });
+  const subj = String(teacher.subject || '').trim();
+  if (!subj) return res.status(400).json({ ok: false, error: '你的教师档案未设置学科，请联系教务员补充后重试' });
+
+  const { period_type, student_list, lesson_count } = req.body || {};
+  const ptype = ['一对二', '一对多'].includes(period_type) ? period_type : '一对二';
+  const students = Array.isArray(student_list)
+    ? student_list.map((s) => String(s).trim()).filter(Boolean)
+    : [];
+  if (students.length < 2) return res.status(400).json({ ok: false, error: `${ptype}需至少填写 2 名学生` });
+  if (ptype === '一对二' && students.length !== 2) return res.status(400).json({ ok: false, error: '一对二需填写恰好 2 名学生' });
+  const cnt = Math.max(1, Math.min(200, Math.floor(Number(lesson_count) || 1)));
+
+  const share_token = crypto.randomBytes(12).toString('hex');
+  const info = db.prepare(`
+    INSERT INTO application_tasks
+      (title, filler_role, form_schema, pay_mode, period_type, subject, grade, share_token, chargeable, assigned_teacher_id, source, status, student_list, lesson_count, created_by)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(`${teacher.name} · ${subj}（${ptype}）`, '教师', JSON.stringify([]), '按次计酬', ptype, subj, null, share_token,
+      0, teacherId, 'teacher', 'pending', JSON.stringify(students), cnt, req.user.id);
+
+  const taskId = Number(info.lastInsertRowid);
+  logAudit(req.user.id, 'create_teacher_custom_task', `application_tasks:${taskId}`, `老师发起 ${ptype}（${subj}）学生 ${students.length} 人`);
+  return res.json({ ok: true, data: { id: taskId } });
+});
+
+// 老师发起的计划列表（教务审核用：返回全部 teacher source 计划 + 家长确认进度）
+router.get('/teacher-tasks', authRequired, (req, res) => {
+  const rows = db.prepare(`
+    SELECT id, title, period_type, subject, status, student_list, lesson_count, share_token, assigned_teacher_id, created_at
+    FROM application_tasks
+    WHERE source = 'teacher'
+    ORDER BY id DESC`).all();
+  const data = rows.map((t) => {
+    const students = parseJSON(t.student_list, []);
+    const confirmed = db.prepare('SELECT student_name FROM teacher_custom_confirmations WHERE task_id = ?').all(t.id).map((r) => r.student_name);
+    const payRow = db.prepare('SELECT pay FROM period_type_pays WHERE name = ?').get(t.period_type);
+    const teacher = db.prepare('SELECT name FROM teachers WHERE id = ?').get(t.assigned_teacher_id);
+    return { ...t, teacher_name: teacher?.name ?? null, student_list: students, confirmed_students: confirmed, all_confirmed: students.length > 0 && students.every((s) => confirmed.includes(s)), pay: payRow?.pay ?? null, confirm_url: t.share_token ? `${publicBase(req)}/confirm/${t.share_token}` : '' };
+  });
+  return res.json({ ok: true, data });
+});
+
+// 教务审核老师发起的计划：通过 → approved，返回家长确认链接
+router.post('/teacher-tasks/:id/approve', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const id = Number(req.params.id);
+  const task = db.prepare("SELECT * FROM application_tasks WHERE id = ? AND source = 'teacher'").get(id);
+  if (!task) return res.status(404).json({ ok: false, error: '计划不存在' });
+  if (task.status !== 'pending') return res.status(400).json({ ok: false, error: '该计划已处理，无法重复通过' });
+
+  db.prepare("UPDATE application_tasks SET status = 'approved' WHERE id = ?").run(id);
+  logAudit(req.user.id, 'approve_teacher_custom_task', `application_tasks:${id}`, `通过老师发起计划（${task.title}）`);
+  return res.json({ ok: true, data: { id, share_token: task.share_token, confirm_url: `${publicBase(req)}/confirm/${task.share_token}` } });
+});
+
+// 教务驳回老师发起的计划
+router.post('/teacher-tasks/:id/reject', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const id = Number(req.params.id);
+  const task = db.prepare("SELECT * FROM application_tasks WHERE id = ? AND source = 'teacher'").get(id);
+  if (!task) return res.status(404).json({ ok: false, error: '计划不存在' });
+  if (task.status !== 'pending') return res.status(400).json({ ok: false, error: '该计划已处理，无法重复驳回' });
+
+  db.prepare("UPDATE application_tasks SET status = 'rejected' WHERE id = ?").run(id);
+  logAudit(req.user.id, 'reject_teacher_custom_task', `application_tasks:${id}`, `驳回老师发起计划（${task.title}）`);
+  return res.json({ ok: true, data: { id } });
 });
 
 // 课程详情（按 id，供桌面端编辑查看）
@@ -1037,6 +1191,19 @@ router.post('/tasks/:taskId/apply', authRequired, uploadAttachment.array('attach
   const teacherId = req.user.teacher_id ?? null;
   if (!teacherId) return res.status(400).json({ ok: false, error: '你的账号尚未绑定教师档案，无法申报，请联系教务员绑定' });
   if (!date) return res.status(400).json({ ok: false, error: '请填写上课日期' });
+
+  // 专属任务校验：家长申请生成的专属课程，仅限被指定的老师填报
+  if (task.assigned_teacher_id != null && task.assigned_teacher_id !== teacherId) {
+    return res.status(403).json({ ok: false, error: '该课程仅限被指定的老师填报' });
+  }
+
+  // 老师发起的一对二/一对多：必须家长全部确认后才能填报计酬
+  if (task.source === 'teacher') {
+    if (task.status === 'pending') return res.status(403).json({ ok: false, error: '该计划待教务审核，尚不能填报' });
+    if (task.status === 'rejected') return res.status(403).json({ ok: false, error: '该计划已被驳回' });
+    if (task.status === 'approved') return res.status(403).json({ ok: false, error: '家长尚未全部确认，尚不能填报' });
+    // status === 'confirmed' 才放行
+  }
 
   // 解析 form_data（可能已由前端 JSON 序列化）
   let fd = form_data;

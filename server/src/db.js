@@ -629,6 +629,53 @@ ensureColumn('applications', 'unit_count', 'REAL NOT NULL DEFAULT 1');
 // 常规/折算/正课等按整数节生成时 unit_count=1；按次计酬按「时长÷一次时长」写入小数次数。
 ensureColumn('lesson_instances', 'unit_count', 'REAL NOT NULL DEFAULT 1');
 
+// 迁移：家长私人定制申请 —— 专属老师 + 任务来源
+ensureColumn('application_tasks', 'assigned_teacher_id', 'INTEGER'); // 专属老师（NULL=不限/全体可填）
+ensureColumn('application_tasks', 'source', "TEXT NOT NULL DEFAULT 'manual'"); // manual(教务发) | parent(家长申请)
+
+// 家长私人定制申请（免登录公开渠道提交，教务审核通过后生成专属课程任务）
+db.exec(`
+CREATE TABLE IF NOT EXISTS parent_custom_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  student_name TEXT NOT NULL,
+  parent_name TEXT,
+  parent_phone TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  teacher_id INTEGER NOT NULL,
+  period_type TEXT NOT NULL DEFAULT '一对一',
+  lesson_count INTEGER NOT NULL DEFAULT 1,
+  note TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  task_id INTEGER,
+  reviewed_by INTEGER REFERENCES users(id),
+  reviewed_at TEXT,
+  review_note TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_pcr_status ON parent_custom_requests(status);
+`);
+
+// 迁移：家长申请字段变更 —— 期望上课时间 → 申请上课次数
+ensureColumn('parent_custom_requests', 'lesson_count', 'INTEGER NOT NULL DEFAULT 1');
+
+// 迁移：老师发起的私人定制（一对二/一对多）——任务状态 + 预填学生名单
+ensureColumn('application_tasks', 'status', "TEXT NOT NULL DEFAULT 'active'"); // active | pending | approved | confirmed | rejected
+ensureColumn('application_tasks', 'student_list', 'TEXT'); // JSON 学生姓名数组（老师发起一对二/一对多预填）
+ensureColumn('application_tasks', 'lesson_count', 'INTEGER NOT NULL DEFAULT 1'); // 计划上课次数（老师发起时填，审核参考）
+
+// 家长确认记录（老师发起的一对二/一对多，家长点链接确认）
+db.exec(`
+CREATE TABLE IF NOT EXISTS teacher_custom_confirmations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL REFERENCES application_tasks(id),
+  student_name TEXT NOT NULL,
+  parent_name TEXT,
+  parent_phone TEXT NOT NULL,
+  confirmed_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_tcc_task ON teacher_custom_confirmations(task_id);
+`);
+
 // 手工课酬金额：收费竞赛课等由教务主任审核时人工输入，优先于一切折算/单价计算。
 ensureColumn('lesson_instances', 'manual_pay', 'REAL');
 

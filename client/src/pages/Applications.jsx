@@ -63,6 +63,10 @@ export default function Applications() {
   const [linkModal, setLinkModal] = useState(null); // 分享弹层
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copied, setCopied] = useState(false);
+  // 家长申请入口弹窗
+  const [parentEntryModal, setParentEntryModal] = useState(false);
+  const [parentEntryQr, setParentEntryQr] = useState('');
+  const [parentEntryCopied, setParentEntryCopied] = useState(false);
   // 固定折算课程审核时的档位覆盖（每笔待审记录 → 选中的折算档位名）
   const [appCoefMap, setAppCoefMap] = useState({});
   // 收费申报审核弹窗：{ app } 记录 + 学生缴费/老师课酬金额
@@ -82,6 +86,75 @@ export default function Applications() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // 一次时长（分钟），按次计酬按比例折算用
   const [onceDuration, setOnceDuration] = useState(90);
+
+  // ===== 家长私人定制申请审核 =====
+  const [parentRequests, setParentRequests] = useState([]);
+  const [parentFilter, setParentFilter] = useState('pending'); // pending | approved | rejected | all
+  const [customSub, setCustomSub] = useState('parent'); // parent(家长申请·一对一) | teacher(老师发起·一对二/一对多)
+  const [showLegacyCustom, setShowLegacyCustom] = useState(false); // 旧私人订制课折叠展开
+
+  const loadParentRequests = async () => {
+    try {
+      const params = parentFilter && parentFilter !== 'all' ? { status: parentFilter } : {};
+      const r = await api.get('/applications/parent-requests', { params });
+      setParentRequests(r.data.data || []);
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+  useEffect(() => { if (tab === 'custom' && customSub === 'parent') loadParentRequests(); }, [tab, customSub, parentFilter]);
+
+  const approveParent = async (p) => {
+    if (!(await toast.confirm(`通过「${p.student_name}」的申请？将生成专属课程任务，仅 ${p.teacher_name} 老师可填报。`, { danger: false }))) return;
+    try {
+      await api.post(`/applications/parent-requests/${p.id}/approve`);
+      toast.success('已通过，专属任务已生成');
+      loadParentRequests();
+      loadTasks(); // 刷新课程列表，让新生成的专属任务出现
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  const rejectParent = async (p) => {
+    const note = window.prompt('请输入驳回理由', '');
+    if (note == null) return;
+    if (!note.trim()) return toast.error('请填写驳回理由');
+    try {
+      await api.post(`/applications/parent-requests/${p.id}/reject`, { review_note: note.trim() });
+      toast.success('已驳回');
+      loadParentRequests();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  // ===== 老师发起的一对二/一对多审核 =====
+  const [teacherTasks, setTeacherTasks] = useState([]);
+
+  const loadTeacherTasks = async () => {
+    try {
+      const r = await api.get('/applications/teacher-tasks');
+      setTeacherTasks(r.data.data || []);
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+  useEffect(() => { if (tab === 'custom' && customSub === 'teacher') loadTeacherTasks(); }, [tab, customSub]);
+
+  const approveTeacherTask = async (t) => {
+    if (!(await toast.confirm(`通过「${t.title}」？将生成家长确认链接。`, { danger: false }))) return;
+    try {
+      const r = await api.post(`/applications/teacher-tasks/${t.id}/approve`);
+      toast.success('已通过，家长确认链接已生成');
+      loadTeacherTasks();
+      if (r.data.data?.confirm_url) {
+        // 复制确认链接到剪贴板
+        try { await navigator.clipboard.writeText(r.data.data.confirm_url); toast.success('确认链接已复制'); } catch { /* 忽略 */ }
+      }
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  const rejectTeacherTask = async (t) => {
+    if (!(await toast.confirm(`驳回「${t.title}」？`, { danger: true }))) return;
+    try {
+      await api.post(`/applications/teacher-tasks/${t.id}/reject`);
+      toast.success('已驳回');
+      loadTeacherTasks();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
 
   // ===== 值日（独立功能）=====
   const isDutyArrange = ['admin', '教务主任', '教务员', '年级组长'].includes(user.role); // 可安排值日
@@ -486,10 +559,18 @@ export default function Applications() {
   };
 
   const openApps = async (task) => {
-    setOpenTask(task);
+    setOpenTask(task); // 先占位（可能字段不全）
     setAppFilter('pending'); // 默认看待审核
     setExpandedAppDates(new Set());
-    try { setApps((await api.get(`/applications/tasks/${task.id}/applications`)).data.data); } catch (e) { toast.error(errMsg(e)); }
+    try {
+      // 拉完整 task（含 pay_mode/period_type/subject 等审核弹窗需要的字段）+ 填报列表
+      const [full, appsRes] = await Promise.all([
+        api.get(`/applications/tasks/${task.id}`),
+        api.get(`/applications/tasks/${task.id}/applications`),
+      ]);
+      setOpenTask(full.data.data);
+      setApps(appsRes.data.data);
+    } catch (e) { toast.error(errMsg(e)); }
   };
 
   // 折叠某日期分组
@@ -606,6 +687,31 @@ export default function Applications() {
       setQrDataUrl(dataUrl);
     } catch { /* 二维码生成失败则隐藏 */ }
   };
+
+  // 打开「家长申请入口」二维码弹窗
+  const openParentEntry = async () => {
+    setParentEntryModal(true);
+    setParentEntryCopied(false);
+    setParentEntryQr('');
+    const url = `${window.location.origin}/parent-apply`;
+    try {
+      setParentEntryQr(await QRCode.toDataURL(url, { width: 320, margin: 1, errorCorrectionLevel: 'M' }));
+    } catch { /* 忽略 */ }
+  };
+  const parentEntryUrl = `${window.location.origin}/parent-apply`;
+  const copyParentEntry = async () => {
+    const ok = await copyToClipboard(parentEntryUrl);
+    setParentEntryCopied(ok);
+    if (ok) toast.success('家长申请入口链接已复制');
+    else toast.error('复制失败，请手动复制');
+  };
+  const downloadParentEntry = () => {
+    if (!parentEntryQr) return;
+    const a = document.createElement('a');
+    a.href = parentEntryQr;
+    a.download = '家长申请私人定制入口二维码.png';
+    a.click();
+  };
   const copyLink = async () => {
     const url = linkModal.share_url || `${window.location.origin}/course/${linkModal.share_token}`;
     const ok = await copyToClipboard(url);
@@ -682,6 +788,7 @@ export default function Applications() {
       <div className="toolbar">
         <button className={`btn ${tab === 'qna' ? 'primary' : ''}`} onClick={() => setTab('qna')}>课时申报</button>
         {isAdmin && <button className={`btn ${tab === 'tasks' ? 'primary' : ''}`} onClick={() => setTab('tasks')}>课程申报</button>}
+        {isAdmin && <button className={`btn ${tab === 'custom' ? 'primary' : ''}`} onClick={() => setTab('custom')}>私人定制</button>}
         {isDutyArrange && <button className={`btn ${tab === 'duty' ? 'primary' : ''}`} onClick={() => setTab('duty')}>值日安排</button>}
       </div>
 
@@ -962,137 +1069,186 @@ export default function Applications() {
             <table>
               <thead><tr><th>标题</th><th>年级</th><th>学科</th><th>计酬</th><th>填报</th><th>截止</th><th>操作</th></tr></thead>
               <tbody>
-                {tasks.map((t) => (
-                  <tr key={t.id}>
-                    <td className="strong">{t.title}</td>
-                    <td>{t.grade || '-'}</td>
-                    <td>{t.subject || '-'}</td>
-                    <td>{t.pay_mode === '正课折算' ? `${t.subject || '-'}（正课折算）` : t.period_type ? (t.pay_mode === '固定折算' || t.pay_mode === '折算' ? `${t.period_type}（固定折算）` : `${t.period_type}（${t.pay_rate ?? '按字典'}元/节）`) : '-'}</td>
-                    <td><span className="badge">{t.apply_count ?? 0} 人</span></td>
-                    <td>{t.deadline || '-'}</td>
-                    <td>
-                      <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
-                        <button className="btn sm" onClick={() => openApps(t)}>审核{t.pending_count > 0 && <span className="tab-badge">{t.pending_count}</span>}</button>
-                        <button className="btn sm" onClick={() => openLinkModal(t)}>分享</button>
-                        <button className="btn sm" onClick={() => openTaskModal(t)}>编辑</button>
-                        <button className="btn sm danger" onClick={() => deleteTask(t)}>删除</button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {tasks.length === 0 && <tr><td colSpan={7} className="muted">暂无课程，点「新建课程」创建</td></tr>}
+                {(() => {
+                  const isLegacyCustom = (t) => ['一对一', '一对二', '一对多'].includes(t.period_type) && (t.source == null || t.source === 'manual');
+                  const current = tasks.filter((t) => !isLegacyCustom(t));
+                  const legacy = tasks.filter(isLegacyCustom);
+                  return (
+                    <>
+                      {current.map((t) => (
+                        <tr key={t.id}>
+                          <td className="strong">{t.title}</td>
+                          <td>{t.grade || '-'}</td>
+                          <td>{t.subject || '-'}</td>
+                          <td>{t.pay_mode === '正课折算' ? `${t.subject || '-'}（正课折算）` : t.period_type ? (t.pay_mode === '固定折算' || t.pay_mode === '折算' ? `${t.period_type}（固定折算）` : `${t.period_type}（${t.pay_rate ?? '按字典'}元/节）`) : '-'}</td>
+                          <td><span className="badge">{t.apply_count ?? 0} 人</span></td>
+                          <td>{t.deadline || '-'}</td>
+                          <td>
+                            <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                              <button className="btn sm" onClick={() => openApps(t)}>审核{t.pending_count > 0 && <span className="tab-badge">{t.pending_count}</span>}</button>
+                              <button className="btn sm" onClick={() => openLinkModal(t)}>分享</button>
+                              <button className="btn sm" onClick={() => openTaskModal(t)}>编辑</button>
+                              <button className="btn sm danger" onClick={() => deleteTask(t)}>删除</button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {legacy.length > 0 && (
+                        <tr className="app-date-row" onClick={() => setShowLegacyCustom(!showLegacyCustom)}>
+                          <td colSpan={7}>
+                            <span className={`app-date-arrow ${showLegacyCustom ? 'open' : ''}`}>▸</span>
+                            <strong className="app-date-label">旧私人订制课（已停用，{legacy.length} 门）</strong>
+                            <span className="hint" style={{ marginLeft: 8 }}>一对一/一对二/一对多已改走「私人定制」</span>
+                          </td>
+                        </tr>
+                      )}
+                      {showLegacyCustom && legacy.map((t) => (
+                        <tr key={t.id} className="legacy-row">
+                          <td className="strong">{t.title}</td>
+                          <td>{t.grade || '-'}</td>
+                          <td>{t.subject || '-'}</td>
+                          <td>{t.period_type}（按次计酬）</td>
+                          <td><span className="badge">{t.apply_count ?? 0} 人</span></td>
+                          <td>{t.deadline || '-'}</td>
+                          <td>
+                            <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                              <button className="btn sm" onClick={() => openApps(t)}>审核</button>
+                              <button className="btn sm danger" onClick={() => deleteTask(t)}>删除</button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {tasks.length === 0 && <tr><td colSpan={7} className="muted">暂无课程，点「新建课程」创建</td></tr>}
+                    </>
+                  );
+                })()}
               </tbody>
             </table>
           </div>
+        </>
+      )}
 
-          {openTask && (
-            <div className="modal-overlay" onClick={() => setOpenTask(null)}>
-              <div className="modal review-modal" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-head">
-                <h3>{openTask.title}</h3>
-                <button className="btn ghost sm" onClick={() => setOpenTask(null)}>关闭</button>
-              </div>
-              <div className="toolbar" style={{ marginBottom: 8 }}>
-                <span className="badge">{openTask.pay_mode === '正课折算' ? '正课折算' : (openTask.pay_mode === '固定折算' || openTask.pay_mode === '折算' ? '固定折算' : '按次计酬')}</span>
-                {openTask.grade && <span className="badge neutral">{openTask.grade}</span>}
-                {openTask.subject && <span className="badge neutral">{openTask.subject}</span>}
-                <span className="spacer" />
-                <button className="btn sm" onClick={() => { setCourseImport({ task: openTask, file: null }); setCoursePreview(null); }}>批量导入</button>
-                <button className="btn sm" onClick={() => openLinkModal(openTask)}>分享</button>
-              </div>
-              <p className="muted" style={{ marginTop: 0 }}>
-                计酬：{openTask.pay_mode === '正课折算' ? `${openTask.subject}（正课折算·学科+班额系数）` : `${openTask.period_type}（${openTask.pay_mode === '折算' || openTask.pay_mode === '固定折算' ? '固定折算·不计钱' : '按次计酬'}）`}
-              </p>
+      {/* 家长私人定制申请审核 */}
+      {tab === 'custom' && isAdmin && (
+        <>
+          <div className="toolbar" style={{ marginBottom: 12 }}>
+            <div className="seg-switch" style={{ marginBottom: 0 }}>
+              <button className={`seg-btn ${customSub === 'parent' ? 'on' : ''}`} onClick={() => setCustomSub('parent')}>家长申请（一对一）</button>
+              <button className={`seg-btn ${customSub === 'teacher' ? 'on' : ''}`} onClick={() => setCustomSub('teacher')}>老师发起（一对二/一对多）</button>
+            </div>
+            <span className="spacer" />
+            <button className="btn sm" onClick={openParentEntry}>家长申请入口二维码</button>
+          </div>
 
-              {/* 状态筛选 */}
-              <div className="app-filter-bar">
-                {[
-                  { key: 'pending', label: '待审核' },
-                  { key: 'approved', label: '已通过' },
-                  { key: 'rejected', label: '已驳回' },
-                  { key: 'all', label: '全部' },
-                ].map((f) => (
-                  <button key={f.key} className={`app-filter-btn ${appFilter === f.key ? 'on' : ''}`} onClick={() => setAppFilter(f.key)}>
-                    {f.label}
-                    <span className="app-filter-count">{f.key === 'all' ? apps.length : apps.filter((a) => a.status === f.key).length}</span>
-                  </button>
-                ))}
-              </div>
-
-              {(() => {
-                const visible = apps.filter((a) => appFilter === 'all' || a.status === appFilter);
-                if (visible.length === 0) {
-                  return <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>{appFilter === 'pending' ? '暂无待审核申报' : '暂无记录'}</p>;
-                }
-                // 按日期分组（YYYY-MM-DD），同一天折叠
-                const dateOf = (a) => (a.date ? String(a.date).slice(0, 10) : '未定日期');
-                const dates = [...new Set(visible.map(dateOf))].sort((a, b) => (a === '未定日期' ? 1 : b === '未定日期' ? -1 : (a < b ? 1 : -1)));
-
-                const renderAppRow = (a) => (
-                  <tr key={a.id}>
-                    <td className="strong">{a.teacher_name || '-'}</td>
-                    <td>{a.class_grade || a.class_name || '-'}</td>
-                    <td className="num">{openTask.pay_mode === '按次计酬' ? `${a.unit_count ?? a.period_count ?? 1} 次` : `${a.period_count || 1} 节`}</td>
+          {customSub === 'parent' && (
+        <div className="card">
+          <div className="card-head">
+            <h3>家长申请（一对一）</h3>
+            <div className="toolbar" style={{ marginBottom: 0 }}>
+              {[
+                { key: 'pending', label: '待审核' },
+                { key: 'approved', label: '已通过' },
+                { key: 'rejected', label: '已驳回' },
+                { key: 'all', label: '全部' },
+              ].map((f) => (
+                <button key={f.key} className={`app-filter-btn ${parentFilter === f.key ? 'on' : ''}`} onClick={() => setParentFilter(f.key)}>{f.label}</button>
+              ))}
+            </div>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>学生</th><th>家长</th><th>手机号</th><th>学科</th><th>指定老师</th><th>形式</th><th>次数</th><th>状态</th><th style={{ width: 160 }}>操作</th></tr></thead>
+              <tbody>
+                {parentRequests.map((p) => (
+                  <tr key={p.id}>
+                    <td className="strong">{p.student_name}</td>
+                    <td>{p.parent_name || '-'}</td>
+                    <td>{p.parent_phone}</td>
+                    <td>{p.subject}</td>
+                    <td>{p.teacher_name || `#${p.teacher_id}`}</td>
+                    <td>{p.period_type}</td>
+                    <td>{p.lesson_count != null ? `${p.lesson_count} 节` : '-'}</td>
                     <td>
-                      {(() => { try { return Object.values(a.form_data || {}).join(' / '); } catch { return '-'; } })()}
-                      {a.attachments?.length > 0 && (
-                        <div className="att-links" style={{ marginTop: 4 }}>
-                          {a.attachments.map((att) => (
-                            <button key={att.id} className="btn ghost sm" onClick={() => previewAttachment(att)} title={att.filename}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21.4 11.05 12.25 20.2a5.5 5.5 0 0 1-7.78-7.78l9.15-9.15a3.7 3.7 0 0 1 5.23 5.23l-9.15 9.15a1.9 1.9 0 0 1-2.68-2.68l8.6-8.6" /></svg> {att.filename || '附件'}</button>
-                          ))}
-                        </div>
-                      )}
+                      {p.status === 'pending' && <span className="badge warn">待审核</span>}
+                      {p.status === 'approved' && <span className="badge ok">已通过</span>}
+                      {p.status === 'rejected' && <span className="badge danger">已驳回</span>}
                     </td>
-                    <td><span className={`badge ${STATUS_CLS[a.status]}`}>{STATUS[a.status]}</span></td>
-                    <td className="app-actions">
-                      {/* 待审核：内联通过/驳回，不再藏下拉 */}
-                      {isAdmin && a.status === 'pending' && (
-                        <>
-                          {a.is_charge ? (
-                            <button className="btn sm primary" onClick={() => openChargeReview(a)}>通过并录入</button>
-                          ) : (
-                            <button className="btn sm primary" onClick={() => reviewApp(a.id, true, appCoefMap[a.id])}>通过</button>
-                          )}
-                          <button className="btn sm danger" onClick={() => reviewApp(a.id, false)}>驳回</button>
-                          {(openTask.pay_mode === '固定折算' || openTask.pay_mode === '折算') && (
-                            <select
-                              className="app-coef-select"
-                              value={appCoefMap[a.id] || openTask.period_type || ''}
-                              onChange={(e) => setAppCoefMap({ ...appCoefMap, [a.id]: e.target.value })}
-                              title="折算档位（按实际时长手工调整）"
-                            >
-                              {typeCoefs.map((t) => <option key={t.id} value={t.name}>{t.name}（{t.coefficient}）</option>)}
-                            </select>
-                          )}
-                        </>
-                      )}
-                      {isAdmin && a.status === 'approved' && (
-                        <button className="btn sm danger" onClick={() => withdrawApp(a.id)}>撤回</button>
-                      )}
-                      {isAdmin && a.status !== 'approved' && (
-                        <button className="btn sm danger" onClick={() => deleteApp(a.id)}>删除</button>
+                    <td>
+                      {p.status === 'pending' ? (
+                        <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                          <button className="btn sm primary" onClick={() => approveParent(p)}>通过</button>
+                          <button className="btn sm danger" onClick={() => rejectParent(p)}>驳回</button>
+                        </div>
+                      ) : p.status === 'approved' && p.task_id ? (
+                        <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                          <button className="btn sm" onClick={() => openApps({ id: p.task_id, title: `${p.student_name} · ${p.subject}（${p.period_type}）` })}>审核填报</button>
+                        </div>
+                      ) : (
+                        <span className="muted" style={{ fontSize: 12 }}>{p.review_note || '—'}</span>
                       )}
                     </td>
                   </tr>
-                );
+                ))}
+                {parentRequests.length === 0 && <tr><td colSpan={9} className="muted">暂无家长申请</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+          )}
 
-                return dates.flatMap((d) => {
-                  const dayItems = visible.filter((x) => dateOf(x) === d);
-                  const open = !expandedAppDates.has(d);
-                  return [
-                    <tr key={`d-${d}`} className="app-date-row" onClick={() => toggleAppDate(d)}>
-                      <td colSpan={6}>
-                        <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
-                        <strong className="app-date-label">{d === '未定日期' ? '未定日期' : d}</strong>
-                        <span className="hint" style={{ marginLeft: 8 }}>{dayItems.length} 条</span>
+          {customSub === 'teacher' && (
+        <div className="card">
+          <div className="card-head">
+            <h3>老师发起（一对二/一对多）</h3>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>标题</th><th>学科</th><th>形式</th><th>学生名单</th><th>次数</th><th>单价</th><th>确认进度</th><th>状态</th><th style={{ width: 160 }}>操作</th></tr></thead>
+              <tbody>
+                {teacherTasks.map((t) => {
+                  const total = (t.student_list || []).length;
+                  const confirmed = (t.confirmed_students || []).length;
+                  return (
+                    <tr key={t.id}>
+                      <td className="strong">{t.title}</td>
+                      <td>{t.subject}</td>
+                      <td>{t.period_type}</td>
+                      <td>{(t.student_list || []).join('、')}</td>
+                      <td>{t.lesson_count ?? 1} 节</td>
+                      <td>{t.pay != null ? `${t.pay} 元/节` : '-'}</td>
+                      <td>{confirmed} / {total} 已确认</td>
+                      <td>
+                        {t.status === 'pending' && <span className="badge warn">待审核</span>}
+                        {t.status === 'approved' && <span className="badge info">待家长确认</span>}
+                        {t.status === 'confirmed' && <span className="badge ok">已全部确认</span>}
+                        {t.status === 'rejected' && <span className="badge danger">已驳回</span>}
                       </td>
-                    </tr>,
-                    ...(open ? dayItems.map(renderAppRow) : []),
-                  ];
-                });
-              })()}
-              </div>
-            </div>
+                      <td>
+                        {t.status === 'pending' ? (
+                          <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                            <button className="btn sm primary" onClick={() => approveTeacherTask(t)}>通过</button>
+                            <button className="btn sm danger" onClick={() => rejectTeacherTask(t)}>驳回</button>
+                          </div>
+                        ) : t.status === 'confirmed' ? (
+                          <div className="toolbar" style={{ marginBottom: 0, gap: 6 }}>
+                            <button className="btn sm" onClick={() => openApps({ id: t.id, title: t.title })}>审核填报</button>
+                          </div>
+                        ) : (
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            {t.status === 'approved' && t.confirm_url ? (
+                              <a href={t.confirm_url} target="_blank" rel="noreferrer" style={{ color: 'var(--primary)', wordBreak: 'break-all' }}>{t.confirm_url}</a>
+                            ) : '—'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {teacherTasks.length === 0 && <tr><td colSpan={9} className="muted">暂无老师发起的计划</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
           )}
         </>
       )}
@@ -1494,6 +1650,35 @@ export default function Applications() {
         </div>
       )}
 
+      {/* 家长申请入口二维码弹层 */}
+      {parentEntryModal && (
+        <div className="modal-overlay" onClick={() => setParentEntryModal(false)}>
+          <div className="modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>家长申请入口</h3>
+              <button className="btn ghost sm" onClick={() => setParentEntryModal(false)}>关闭</button>
+            </div>
+            <p className="muted" style={{ marginTop: 0 }}>家长手机扫码，直达「私人定制课程（一对一）」申请页。</p>
+            <div className="share-body">
+              <div className="share-qr">
+                {parentEntryQr
+                  ? <img src={parentEntryQr} alt="家长申请入口二维码" className="share-qr-img" />
+                  : <div className="share-qr-placeholder">二维码生成中…</div>}
+                <div className="share-qr-label">家长扫码申请</div>
+              </div>
+              <div className="share-link-col">
+                <label className="share-label">申请链接</label>
+                <div className="link-box">{parentEntryUrl}</div>
+                <div className="toolbar" style={{ marginTop: 8 }}>
+                  <button className="btn primary sm" onClick={copyParentEntry}>{parentEntryCopied ? '已复制' : '复制链接'}</button>
+                  <button className="btn sm" onClick={downloadParentEntry} disabled={!parentEntryQr}>下载二维码</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 新增/编辑申报弹窗 */}
       {qnaModal && (
         <div className="modal-overlay" onClick={() => setQnaModal(false)}>
@@ -1548,6 +1733,115 @@ export default function Applications() {
           onConfirm={confirmQnaImport}
           onClose={() => setQnaPreview(null)}
         />
+      )}
+
+      {/* 审核弹窗：提升到所有 tab 之外，任何 tab 点「审核填报」都能弹出 */}
+      {openTask && (
+        <div className="modal-overlay" onClick={() => setOpenTask(null)}>
+          <div className="modal review-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>{openTask.title}</h3>
+              <button className="btn ghost sm" onClick={() => setOpenTask(null)}>关闭</button>
+            </div>
+            <div className="toolbar" style={{ marginBottom: 8 }}>
+              <span className="badge">{openTask.pay_mode === '正课折算' ? '正课折算' : (openTask.pay_mode === '固定折算' || openTask.pay_mode === '折算' ? '固定折算' : '按次计酬')}</span>
+              {openTask.grade && <span className="badge neutral">{openTask.grade}</span>}
+              {openTask.subject && <span className="badge neutral">{openTask.subject}</span>}
+              <span className="spacer" />
+              <button className="btn sm" onClick={() => { setCourseImport({ task: openTask, file: null }); setCoursePreview(null); }}>批量导入</button>
+              <button className="btn sm" onClick={() => openLinkModal(openTask)}>分享</button>
+            </div>
+            <p className="muted" style={{ marginTop: 0 }}>
+              计酬：{openTask.pay_mode === '正课折算' ? `${openTask.subject}（正课折算·学科+班额系数）` : `${openTask.period_type}（${openTask.pay_mode === '折算' || openTask.pay_mode === '固定折算' ? '固定折算·不计钱' : '按次计酬'}）`}
+            </p>
+
+            {/* 状态筛选 */}
+            <div className="app-filter-bar">
+              {[
+                { key: 'pending', label: '待审核' },
+                { key: 'approved', label: '已通过' },
+                { key: 'rejected', label: '已驳回' },
+                { key: 'all', label: '全部' },
+              ].map((f) => (
+                <button key={f.key} className={`app-filter-btn ${appFilter === f.key ? 'on' : ''}`} onClick={() => setAppFilter(f.key)}>
+                  {f.label}
+                  <span className="app-filter-count">{f.key === 'all' ? apps.length : apps.filter((a) => a.status === f.key).length}</span>
+                </button>
+              ))}
+            </div>
+
+            {(() => {
+              const visible = apps.filter((a) => appFilter === 'all' || a.status === appFilter);
+              if (visible.length === 0) {
+                return <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>{appFilter === 'pending' ? '暂无待审核申报' : '暂无记录'}</p>;
+              }
+              const dateOf = (a) => (a.date ? String(a.date).slice(0, 10) : '未定日期');
+              const dates = [...new Set(visible.map(dateOf))].sort((a, b) => (a === '未定日期' ? 1 : b === '未定日期' ? -1 : (a < b ? 1 : -1)));
+
+              const renderAppRow = (a) => (
+                <tr key={a.id}>
+                  <td className="strong">{a.teacher_name || '-'}</td>
+                  <td>{a.class_grade || a.class_name || '-'}</td>
+                  <td className="num">{openTask.pay_mode === '按次计酬' ? `${a.unit_count ?? a.period_count ?? 1} 次` : `${a.period_count || 1} 节`}</td>
+                  <td>
+                    {(() => { try { return Object.values(a.form_data || {}).join(' / '); } catch { return '-'; } })()}
+                    {a.attachments?.length > 0 && (
+                      <div className="att-links" style={{ marginTop: 4 }}>
+                        {a.attachments.map((att) => (
+                          <button key={att.id} className="btn ghost sm" onClick={() => previewAttachment(att)} title={att.filename}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21.4 11.05 12.25 20.2a5.5 5.5 0 0 1-7.78-7.78l9.15-9.15a3.7 3.7 0 0 1 5.23 5.23l-9.15 9.15a1.9 1.9 0 0 1-2.68-2.68l8.6-8.6" /></svg> {att.filename || '附件'}</button>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td><span className={`badge ${STATUS_CLS[a.status]}`}>{STATUS[a.status]}</span></td>
+                  <td className="app-actions">
+                    {isAdmin && a.status === 'pending' && (
+                      <>
+                        {a.is_charge ? (
+                          <button className="btn sm primary" onClick={() => openChargeReview(a)}>通过并录入</button>
+                        ) : (
+                          <button className="btn sm primary" onClick={() => reviewApp(a.id, true, appCoefMap[a.id])}>通过</button>
+                        )}
+                        <button className="btn sm danger" onClick={() => reviewApp(a.id, false)}>驳回</button>
+                        {(openTask.pay_mode === '固定折算' || openTask.pay_mode === '折算') && (
+                          <select
+                            className="app-coef-select"
+                            value={appCoefMap[a.id] || openTask.period_type || ''}
+                            onChange={(e) => setAppCoefMap({ ...appCoefMap, [a.id]: e.target.value })}
+                            title="折算档位（按实际时长手工调整）"
+                          >
+                            {typeCoefs.map((t) => <option key={t.id} value={t.name}>{t.name}（{t.coefficient}）</option>)}
+                          </select>
+                        )}
+                      </>
+                    )}
+                    {isAdmin && a.status === 'approved' && (
+                      <button className="btn sm danger" onClick={() => withdrawApp(a.id)}>撤回</button>
+                    )}
+                    {isAdmin && a.status !== 'approved' && (
+                      <button className="btn sm danger" onClick={() => deleteApp(a.id)}>删除</button>
+                    )}
+                  </td>
+                </tr>
+              );
+
+              return dates.flatMap((d) => {
+                const dayItems = visible.filter((x) => dateOf(x) === d);
+                const open = !expandedAppDates.has(d);
+                return [
+                  <tr key={`d-${d}`} className="app-date-row" onClick={() => toggleAppDate(d)}>
+                    <td colSpan={6}>
+                      <span className={`app-date-arrow ${open ? 'open' : ''}`}>▸</span>
+                      <strong className="app-date-label">{d === '未定日期' ? '未定日期' : d}</strong>
+                      <span className="hint" style={{ marginLeft: 8 }}>{dayItems.length} 条</span>
+                    </td>
+                  </tr>,
+                  ...(open ? dayItems.map(renderAppRow) : []),
+                ];
+              });
+            })()}
+          </div>
+        </div>
       )}
     </div>
   );

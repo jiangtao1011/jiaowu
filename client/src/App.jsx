@@ -20,6 +20,8 @@ import Assistant from './pages/Assistant.jsx';
 import Admin from './pages/Admin.jsx';
 import MobileApply from './pages/MobileApply.jsx';
 import CourseApply from './pages/CourseApply.jsx';
+import ParentApply from './pages/ParentApply.jsx';
+import ParentConfirm from './pages/ParentConfirm.jsx';
 import MobileShell from './mobile/MobileShell.jsx';
 import MobileHome from './mobile/MobileHome.jsx';
 import MobileStats from './mobile/MobileStats.jsx';
@@ -90,6 +92,10 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={<Login onLogin={setUser} />} />
       <Route path="/n/:token" element={<NoticeView />} />
+      {/* 家长私人定制申请：独立全屏（免登录公开页） */}
+      <Route path="/parent-apply" element={<ParentApply />} />
+      {/* 家长课程确认：老师发起一对二/一对多后，家长点链接确认 */}
+      <Route path="/confirm/:token" element={<ParentConfirm />} />
       {/* 手机自主申报页：独立全屏（无侧边栏），教师手机直达 /apply */}
       <Route path="/apply" element={<AuthGuard><MobileApply /></AuthGuard>} />
       {/* 课程申报分享填报页：老师手机扫码/点链接打开 */}

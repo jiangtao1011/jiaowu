@@ -61,12 +61,15 @@ export default function CourseApply() {
   }, [token]);
 
   // 课程类型变化时，重置学生姓名槽位数量（一对二=2 个，一对多=初始 3 个，其余=1 个）
+  // 老师发起的一对二/一对多：学生名单由计划预填、锁定（不可编辑），只填时间+签名
   useEffect(() => {
     if (!course) return;
-    if (course.period_type === '一对二') setStudentNames(['', '']);
+    if (course.source === 'teacher' && Array.isArray(course.student_list) && course.student_list.length) {
+      setStudentNames(course.student_list);
+    } else if (course.period_type === '一对二') setStudentNames(['', '']);
     else if (course.period_type === '一对多') setStudentNames(['', '', '']);
     else setStudentNames(['']);
-  }, [course?.period_type]);
+  }, [course?.period_type, course?.source]);
 
   // 拉取我的课程申报记录（本人全部课程申报）
   const loadMyRecords = async () => {
@@ -273,7 +276,12 @@ export default function CourseApply() {
               </p>
               <div className="mapply-field">
                 <label>辅导学生姓名 *</label>
-                {studentSlots === 2 ? (
+                {course?.source === 'teacher' && Array.isArray(course.student_list) && course.student_list.length ? (
+                  <div className="student-locked">
+                    {course.student_list.map((s, i) => <span key={i} className="badge neutral" style={{ fontSize: 14 }}>{s}</span>)}
+                    <p className="mapply-form-hint" style={{ marginBottom: 0 }}>学生名单已由计划锁定，家长确认后自动带出</p>
+                  </div>
+                ) : studentSlots === 2 ? (
                   <div className="student-grid">
                     <div>
                       <input value={studentNames[0] || ''} onChange={(e) => setStudent(0, e.target.value)} placeholder="学生一姓名" />
