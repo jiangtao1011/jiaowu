@@ -129,6 +129,9 @@ export default function MobileCourses() {
                       <p className="mplan-hint">将二维码或链接发给家长，家长点开确认参加</p>
                     </div>
                   )}
+                  {p.status === 'confirmed' && (
+                    <button className="btn primary sm" style={{ marginTop: 8, width: '100%' }} onClick={() => openCourse(p)}>去填报（录入实际上课）</button>
+                  )}
                 </div>
               ))}
             </div>
