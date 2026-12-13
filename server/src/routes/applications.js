@@ -933,6 +933,7 @@ router.get('/tasks', authRequired, (req, res) => {
 // - assigned_teacher_id 为空 = 全体可填（教务发的任务）
 // - assigned_teacher_id 非空 = 仅指定老师可填（家长申请生成的专属任务）
 // 老师发起的计划（source=teacher）也在这里返回，带 status/学生名单/确认进度/确认链接，供移动端折叠展示。
+// 已退役：旧的 manual「私人订制:一对一/一对二/一对多」课程不再返回（改走家长申请/老师发起新流程）。
 router.get('/my-tasks', authRequired, (req, res) => {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
@@ -941,8 +942,9 @@ router.get('/my-tasks', authRequired, (req, res) => {
   const rows = db.prepare(`
     SELECT id, title, pay_mode, period_type, subject, grade, deadline, chargeable, share_token, assigned_teacher_id, source, status, student_list, lesson_count
     FROM application_tasks
-    WHERE assigned_teacher_id IS NULL
-       OR (assigned_teacher_id IS NOT NULL AND assigned_teacher_id = ?)
+    WHERE (assigned_teacher_id IS NULL
+       OR (assigned_teacher_id IS NOT NULL AND assigned_teacher_id = ?))
+      AND NOT ((source IS NULL OR source = 'manual') AND period_type IN ('一对一','一对二','一对多'))
     ORDER BY id`).all(myTeacherId ?? -1);
   const data = rows.map((t) => {
     const expired = t.deadline != null && t.deadline < today;
@@ -1186,6 +1188,12 @@ router.post('/tasks/:taskId/apply', authRequired, uploadAttachment.array('attach
   const taskId = Number(req.params.taskId);
   const task = db.prepare('SELECT * FROM application_tasks WHERE id = ?').get(taskId);
   if (!task) return res.status(404).json({ ok: false, error: '课程不存在' });
+
+  // 退役旧私人订制课：manual 来源的一对一/一对二/一对多不再接受新填报
+  const isLegacyCustom = (task.source == null || task.source === 'manual') && ['一对一', '一对二', '一对多'].includes(task.period_type);
+  if (isLegacyCustom) {
+    return res.status(403).json({ ok: false, error: '该课程已退役，请通过「私人定制」渠道申请（一对一家长申请、一对二/一对多老师发起）' });
+  }
 
   const { form_data, period_count, date, class_id, period_no, is_charge } = req.body || {};
   const teacherId = req.user.teacher_id ?? null;

@@ -1494,7 +1494,7 @@ export default function Applications() {
                       <option value="">请选择</option>
                       {taskForm.pay_mode === '固定折算'
                         ? typeCoefs.map((t) => <option key={t.id} value={t.name}>{t.name}（系数 {t.coefficient}）</option>)
-                        : typePays.map((t) => <option key={t.id} value={t.name}>{t.name}（{t.pay}元/节）</option>)}
+                        : typePays.filter((t) => !['一对一', '一对二', '一对多'].includes(t.name)).map((t) => <option key={t.id} value={t.name}>{t.name}（{t.pay}元/节）</option>)}
                     </select>
                   </div>
                 )}
@@ -1710,7 +1710,7 @@ export default function Applications() {
                 <div><label>类型</label>
                   <select value={qnaForm.period_type} onChange={(e) => setQnaForm({ ...qnaForm, period_type: e.target.value })}>
                     <option value="早自习">早自习（折算型·不计钱）</option>
-                    {typePays.map((t) => <option key={t.id} value={t.name}>{t.name}（{t.pay}元/节）</option>)}
+                    {typePays.filter((t) => !['一对一', '一对二', '一对多'].includes(t.name)).map((t) => <option key={t.id} value={t.name}>{t.name}（{t.pay}元/节）</option>)}
                   </select>
                 </div>
               </div>
