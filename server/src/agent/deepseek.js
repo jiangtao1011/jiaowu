@@ -24,6 +24,7 @@ function buildRuntimeContext() {
   const grades = db.prepare("SELECT DISTINCT grade FROM classes WHERE grade IS NOT NULL AND grade != '' ORDER BY grade").all().map((r) => r.grade);
   const teacherNames = db.prepare('SELECT name FROM teachers WHERE active = 1 ORDER BY name').all().map((r) => r.name);
   const terms = db.prepare("SELECT DISTINCT term FROM schedules WHERE term IS NOT NULL AND term != ''").all().map((r) => r.term);
+  const periodTypes = db.prepare("SELECT DISTINCT period_type FROM lesson_instances WHERE period_type IS NOT NULL AND period_type != '' ORDER BY period_type").all().map((r) => r.period_type);
 
   return {
     today,
@@ -33,6 +34,7 @@ function buildRuntimeContext() {
     grades,
     teacherNames,
     terms,
+    periodTypes,
   };
 }
 
@@ -147,6 +149,78 @@ export const AGENT_TOOLS = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'run_financial_check',
+      description: '对某区间的课酬做勾稽校验：明细与汇总金额是否一致，以及无价类型、缺课酬标准、代课不对成、单人偏高。用户要「校验课酬、核对课酬、检查课酬有没有问题、财务对账」时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          from_date: { type: 'string', description: '开始日期 YYYY-MM-DD' },
+          to_date: { type: 'string', description: '结束日期 YYYY-MM-DD' },
+          term: { type: 'string', description: '时段筛选，从上下文时段列表选；用户没说则留空' },
+        },
+        required: ['from_date', 'to_date'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_schedule_conflicts',
+      description: '体检课表冲突：教师同节次撞课、班级同节次排多课、缺教师、缺科目。用户要「检查课表有没有冲突、课表体检、撞课、排课冲突」时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          grade: { type: 'string', description: '年级，从上下文年级列表选；用户没说则留空=全部年级' },
+          term: { type: 'string', description: '时段，从上下文时段列表选，默认常规' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_data_completeness',
+      description: '体检基础数据完整性：缺学科的教师、缺课酬标准的教师、缺年级的班级、无上课记录的月份、未绑定账号的教师。用户要「检查数据是否完整、数据体检、缺什么数据、数据有没有问题」时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          from_date: { type: 'string', description: '可选：开始日期，用于顺带检查该区间是否有上课记录' },
+          to_date: { type: 'string', description: '可选：结束日期' },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ask_overview',
+      description: '回答「今日/本周/系统概览」类问题：今天多少课、待审核的申报/回复、逾期任务、工作提醒、班级/教师/账号总数。用户要「今天有什么、待办、系统概况、现在有什么要处理」时调用。',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_lesson_records',
+      description: '列出某个日期区间内的上课记录明细（逐条，不是汇总）。用户要「列出/查看 某时间段 某类型（早自习/晚自习/答疑/正课等）的记录、有哪些早自习、某老师某时间段的课」时调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          from_date: { type: 'string', description: '开始日期 YYYY-MM-DD' },
+          to_date: { type: 'string', description: '结束日期 YYYY-MM-DD' },
+          period_type: { type: 'string', description: '类型筛选：早自习/晚自习/答疑/午练/晚练/正课/竞赛/监考等，从上下文类型里选；用户没指定则留空=全部类型' },
+          teacher_name: { type: 'string', description: '若用户问某位老师，填老师姓名（从上下文教师列表精确匹配）；否则留空' },
+          grade: { type: 'string', description: '年级筛选，从上下文年级列表选；用户没指定则留空' },
+        },
+        required: ['from_date', 'to_date'],
+      },
+    },
+  },
 ];
 
 // 用 fetch 调 DeepSeek 的 chat.completions + tools
@@ -155,15 +229,16 @@ export const AGENT_TOOLS = [
 export async function callDeepSeek(prompt, apiKey, context) {
   const ctx = buildRuntimeContext();
   let systemPrompt =
-    '你是教务管理系统的材料生成助手。根据用户需求，调用合适的工具生成材料。\n' +
+    '你是教务管理系统的智能助手。根据用户需求，调用合适的工具：既能生成课时/课酬/课表等材料，也能做课酬勾稽校验、课表冲突体检、数据完整性体检，还能回答今日待办与系统概览。\n' +
     '只输出工具调用，不要自己编造数据。如果用户需求不属于任何工具，不要调用工具，用普通回复说明能做什么。\n\n' +
     `当前日期：${ctx.today}\n` +
     `本月范围：${ctx.monthStart} ~ ${ctx.today}\n` +
     `上月范围：${ctx.prevMonthStart} ~ ${ctx.prevMonthEnd}\n` +
     `系统内的年级：${ctx.grades.join('、') || '（无）'}\n` +
     `系统内的时段：${ctx.terms.join('、') || '常规'}\n` +
+    `系统内的课务类型：${ctx.periodTypes.join('、') || '（无）'}\n` +
     `系统内的教师姓名（共 ${ctx.teacherNames.length} 位）：${ctx.teacherNames.join('、')}\n\n` +
-    '注意：日期必须填 YYYY-MM-DD；「这个月」= 本月范围，「上月」= 上月范围；年级、教师姓名、时段都要从上面列表里取，不要臆造。';
+    '注意：日期必须填 YYYY-MM-DD；「这个月」= 本月范围，「上月」= 上月范围；年级、教师姓名、时段、课务类型都要从上面列表里取，不要臆造。';
 
   // 多轮：把上一轮的识别结果拼进上下文，让模型理解省略的追问
   if (context) {

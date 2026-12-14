@@ -312,6 +312,64 @@ export function buildTeacherDetail({ teacher_name, from_date, to_date }) {
   };
 }
 
+// ===== 按日期区间 + 类型列出上课记录（信息反馈，非汇总） =====
+// 用户要「列出/查看 某区间 某类型（早自习/晚自习/答疑等）的记录」时用。
+// 返回逐条明细（日期/节次/班级/教师/科目/节数/来源），可导出 Excel。
+export function buildLessonRecords({ from_date, to_date, period_type, teacher_name, grade }) {
+  if (!from_date || !to_date) return { error: '请提供日期区间（from_date/to_date）' };
+  const where = ['li.date >= ?', 'li.date <= ?'];
+  const params = [from_date, to_date];
+
+  if (period_type) { where.push('li.period_type = ?'); params.push(period_type); }
+
+  let teacherId = null;
+  let teacherLabel = null;
+  if (teacher_name) {
+    const r = resolveTeacher(teacher_name);
+    if (r.error) return { error: r.error };
+    if (r.candidates) return { candidates: r.candidates };
+    teacherId = r.teacher.id;
+    teacherLabel = r.teacher.name;
+    where.push('li.teacher_id = ?'); params.push(teacherId);
+  }
+
+  if (grade) { where.push('c.grade = ?'); params.push(grade); }
+
+  const rows = db.prepare(`
+    SELECT li.date, li.period_no, li.period_type, li.subject, li.unit_count, li.source,
+           c.name AS class_name, c.grade, t.name AS teacher_name
+    FROM lesson_instances li
+    JOIN classes c ON c.id = li.class_id
+    JOIN teachers t ON t.id = li.teacher_id
+    WHERE ${where.join(' AND ')} AND li.cancelled = 0
+    ORDER BY li.date, li.period_no, li.teacher_id`).all(...params);
+
+  const typeLabel = period_type || '全部类型';
+  const scopeLabel = teacherLabel ? `${teacherLabel}老师` : (grade || '全部年级');
+  const title = `${typeLabel}记录（${from_date} ~ ${to_date} · ${scopeLabel}）`;
+
+  // 无记录：返回 chat 形式友好提示（不生成空表）
+  if (!rows.length) {
+    return { error: `${from_date} ~ ${to_date} 区间内没有${period_type ? `「${period_type}」` : ''}记录${teacherLabel ? `（${teacherLabel}老师）` : ''}。可能是该区间尚未生成上课记录，或确实没有这类课务。` };
+  }
+
+  const srcLabel = { schedule: '课表', adjust: '代课/调课', extra: '加课', qna: '申报', course: '课程', duty: '值日' };
+  const aoa = [['日期', '节次', '班级', '教师', '科目', '节数', '来源']];
+  for (const row of rows) {
+    aoa.push([
+      row.date, row.period_no === 0 ? '早读' : `第${row.period_no}节`, row.class_name, row.teacher_name,
+      row.subject || '-', row.unit_count ?? 1, srcLabel[row.source] || row.source,
+    ]);
+  }
+
+  return {
+    kind: 'lesson_records',
+    title,
+    html: `<h3>${esc(title)}</h3><p class="muted">共 ${rows.length} 条记录</p>` + tableHtml(aoa[0], aoa.slice(1)),
+    xlsx: { name: '上课记录', aoa },
+  };
+}
+
 // ===== 年级教师名单 =====
 export function buildGradeTeachers({ grade }) {
   const g = String(grade || '').trim();

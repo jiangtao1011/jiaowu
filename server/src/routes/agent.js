@@ -7,7 +7,8 @@ import path from 'node:path';
 import { db, logAudit, UPLOAD_DIR } from '../db.js';
 import { authRequired, roleRequired, RESULT_VIEW_ROLES, DIRECTOR_ROLES } from '../auth.js';
 import { callDeepSeek, composeText } from '../agent/deepseek.js';
-import { buildPayrollSummary, buildScheduleTable, buildTeacherSchedule, buildTeacherDetail, buildGradeTeachers, buildTeacherOverview, buildPayrollDigest, buildInspectionDigest, toXlsx } from '../agent/materials.js';
+import { buildPayrollSummary, buildScheduleTable, buildTeacherSchedule, buildTeacherDetail, buildGradeTeachers, buildTeacherOverview, buildLessonRecords, buildPayrollDigest, buildInspectionDigest, toXlsx } from '../agent/materials.js';
+import { checkFinancial, checkScheduleConflicts, checkDataCompleteness, buildOverview } from '../agent/insights.js';
 
 const router = Router();
 router.use(authRequired);
@@ -63,7 +64,7 @@ router.post('/query', roleRequired(...RESULT_VIEW_ROLES), async (req, res) => {
 
   // 未识别出工具 → 返回模型普通回复
   if (!result.tool) {
-    return res.json({ ok: true, data: { kind: 'chat', reply: result.reply || '抱歉，我暂时只能生成课时/课酬汇总表和总课表，请换个说法试试。' } });
+    return res.json({ ok: true, data: { kind: 'chat', reply: result.reply || '抱歉，我没理解你的需求。我可以：生成课时/课酬汇总表、总课表、教师课表；做课酬勾稽校验、课表冲突体检、数据完整性体检；回答今日待办与系统概览。请换个说法试试。' } });
   }
 
   // 2) 按工具分发
@@ -106,6 +107,15 @@ router.post('/query', roleRequired(...RESULT_VIEW_ROLES), async (req, res) => {
         from_date: args.from_date || monthStart,
         to_date: args.to_date || todayStr,
       });
+    } else if (result.tool === 'list_lesson_records') {
+      const args = result.args || {};
+      material = buildLessonRecords({
+        from_date: args.from_date || monthStart,
+        to_date: args.to_date || todayStr,
+        period_type: args.period_type || undefined,
+        teacher_name: args.teacher_name || undefined,
+        grade: args.grade || undefined,
+      });
     } else if (result.tool === 'gen_text_report') {
       const args = result.args || {};
       const f = args.from_date || monthStart;
@@ -120,8 +130,29 @@ router.post('/query', roleRequired(...RESULT_VIEW_ROLES), async (req, res) => {
       const reportText = await composeText(summary, instruction, apiKey);
       logAudit(req.user.id, 'agent_generate', 'agent', `AI 写文字总结 ${args.report_type}（"${text.slice(0, 30)}"）`);
       return res.json({ ok: true, data: { kind: 'text_report', title: args.report_type === 'inspection' ? '检查考核总结' : '课酬情况说明', text: reportText } });
+    } else if (result.tool === 'run_financial_check') {
+      const args = result.args || {};
+      const diag = checkFinancial({ from_date: args.from_date || monthStart, to_date: args.to_date || todayStr, term: args.term || undefined });
+      if (diag.error) return res.json({ ok: true, data: { kind: 'chat', reply: diag.error } });
+      logAudit(req.user.id, 'agent_check', 'agent', `AI 课酬勾稽校验（"${text.slice(0, 30)}"）`);
+      return res.json({ ok: true, data: { ...diag, context: `用户上一轮需求：「${text}」；识别为工具 run_financial_check，参数 ${JSON.stringify(args || {})}。` } });
+    } else if (result.tool === 'check_schedule_conflicts') {
+      const args = result.args || {};
+      const diag = checkScheduleConflicts({ grade: args.grade || undefined, term: args.term || '常规' });
+      if (diag.error) return res.json({ ok: true, data: { kind: 'chat', reply: diag.error } });
+      logAudit(req.user.id, 'agent_check', 'agent', `AI 课表冲突体检（"${text.slice(0, 30)}"）`);
+      return res.json({ ok: true, data: { ...diag, context: `用户上一轮需求：「${text}」；识别为工具 check_schedule_conflicts，参数 ${JSON.stringify(args || {})}。` } });
+    } else if (result.tool === 'check_data_completeness') {
+      const args = result.args || {};
+      const diag = checkDataCompleteness({ from_date: args.from_date || undefined, to_date: args.to_date || undefined });
+      logAudit(req.user.id, 'agent_check', 'agent', `AI 数据完整性体检（"${text.slice(0, 30)}"）`);
+      return res.json({ ok: true, data: { ...diag, context: `用户上一轮需求：「${text}」；识别为工具 check_data_completeness，参数 ${JSON.stringify(args || {})}。` } });
+    } else if (result.tool === 'ask_overview') {
+      const diag = buildOverview();
+      logAudit(req.user.id, 'agent_check', 'agent', `AI 今日待办概览（"${text.slice(0, 30)}"）`);
+      return res.json({ ok: true, data: { ...diag, context: `用户上一轮需求：「${text}」；识别为工具 ask_overview。` } });
     } else {
-      return res.json({ ok: true, data: { kind: 'chat', reply: '这个需求我还不支持，暂时只能生成课时/课酬汇总表、总课表和教师课表。' } });
+      return res.json({ ok: true, data: { kind: 'chat', reply: '这个需求我还不支持。我可以：生成课时/课酬汇总表、总课表、教师课表；做课酬勾稽校验、课表冲突体检、数据完整性体检；回答今日待办与系统概览。' } });
     }
     // 材料生成返回 error（如未找到老师）时，用 chat 形式友好返回
     if (material?.error) {

@@ -11,6 +11,11 @@ const EXAMPLES = [
   '生成高一总课表',
   '生成徐卫华老师的课表',
   '写一份本月课酬情况说明',
+  '校验这个月的课酬有没有问题',
+  '检查课表有没有冲突',
+  '检查一下数据是否完整',
+  '今天有什么待办',
+  '列出11月的早自习记录',
 ];
 
 const pad = (n) => String(n).padStart(2, '0');
@@ -84,6 +89,9 @@ export default function Assistant() {
         setMessages((m) => [...m, { role: 'assistant', text: d.reply }]);
       } else if (d.kind === 'text_report') {
         setMessages((m) => [...m, { role: 'assistant', report: d }]);
+      } else if (d.kind === 'diagnosis') {
+        setMessages((m) => [...m, { role: 'assistant', diagnosis: d }]);
+        if (d.context) setContext(d.context);
       } else if (d.kind === 'pick') {
         // 歧义候选：渲染成可点击按钮
         setMessages((m) => [...m, { role: 'assistant', pick: d }]);
@@ -124,6 +132,7 @@ export default function Assistant() {
   const printMsgItem = (msg) => {
     if (msg.material) setPrintMsg({ title: msg.material.title, html: msg.material.html });
     else if (msg.report) setPrintMsg({ title: msg.report.title, markdown: msg.report.text });
+    else if (msg.diagnosis) setPrintMsg({ title: msg.diagnosis.title, html: msg.diagnosis.html });
   };
 
   const saveKey = async () => {
@@ -184,6 +193,16 @@ export default function Assistant() {
                   <div className="agent-material-body md-preview">
                     <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>{m.report.text}</ReactMarkdown>
                   </div>
+                </div>
+              ) : m.diagnosis ? (
+                <div className="agent-material">
+                  <div className="agent-material-head">
+                    <span className="agent-material-title">{m.diagnosis.title}</span>
+                    <div className="toolbar" style={{ marginBottom: 0, gap: 8 }}>
+                      <button className="btn sm" onClick={() => printMsgItem(m)}>打印</button>
+                    </div>
+                  </div>
+                  <div className="agent-material-body mat-html" dangerouslySetInnerHTML={{ __html: m.diagnosis.html }} />
                 </div>
               ) : m.pick ? (
                 <div className="agent-material">

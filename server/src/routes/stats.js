@@ -530,7 +530,7 @@ export function queryRows(from_date, to_date, term, teacher_id, includeCancelled
 
 // 非规时段（有课酬标准的时段）：pay_standard 的五档 + 节假补课。
 // 与 computePay 的分支顺序保持一致：折算类型 → 按次计酬类型 → 非规时段 → 常规正课。
-const NON_REGULAR_TERMS = ['夏令营', '冬令营', '全员夏令营', '全员冬令营', '节假补课'];
+export const NON_REGULAR_TERMS = ['夏令营', '冬令营', '全员夏令营', '全员冬令营', '节假补课'];
 
 // 把区间内上课记录聚合成「财务口径」：钱 = 按次计酬类型金额 + 非规时段金额；正课/折算类型只出折算课时不计钱。
 // 返回 { teachers, coefColumns, typeColumns, termColumns, totals }，供财务汇总表与勾稽校验共用。
