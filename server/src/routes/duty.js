@@ -405,4 +405,167 @@ router.get('/attachments/:attId/download', (req, res) => {
 // ===== 值日档位配置（读取，供桌面端安排时选档位） =====
 router.get('/tiers', (req, res) => res.json({ ok: true, data: { tiers: dutyPayTiers() } }));
 
+// ===== 值日笔记（值日老师随手记，仅本人可见，作为写日报素材） =====
+
+// 图片扩展名 → mime（导出 markdown 内嵌 base64 用）
+function mimeOf(filename) {
+  const ext = path.extname(filename || '').toLowerCase();
+  const map = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp', '.svg': 'image/svg+xml' };
+  return map[ext] || 'application/octet-stream';
+}
+
+// 校验排班是否属于当前登录教师本人；返回排班行或 null
+function ownAssignment(assignmentId, user) {
+  const a = db.prepare('SELECT * FROM duty_assignments WHERE id = ?').get(Number(assignmentId));
+  if (!a) return null;
+  const tid = user.teacher_id ?? null;
+  if (!tid || a.teacher_id !== tid) return null;
+  return a;
+}
+
+// 笔记照片（磁盘 + 表）删除，供删除笔记/替换照片复用
+function clearNotePhotos(noteId) {
+  const photos = db.prepare('SELECT * FROM duty_note_photos WHERE note_id = ?').all(noteId);
+  for (const p of photos) {
+    try { fs.unlinkSync(path.join(UPLOAD_DIR, p.stored_path)); } catch { /* 忽略磁盘删除失败 */ }
+  }
+  db.prepare('DELETE FROM duty_note_photos WHERE note_id = ?').run(noteId);
+}
+
+// 某次值日的笔记列表（含照片元数据），仅本人可见
+router.get('/notes', (req, res) => {
+  const aid = Number(req.query.assignment_id);
+  if (!ownAssignment(aid, req.user)) return res.status(403).json({ ok: false, error: '只能查看自己的值日笔记' });
+  const notes = db.prepare('SELECT * FROM duty_notes WHERE assignment_id = ? ORDER BY note_time, id').all(aid);
+  const photoStmt = db.prepare('SELECT id, filename, size FROM duty_note_photos WHERE note_id = ?');
+  return res.json({ ok: true, data: notes.map((n) => ({ ...n, photos: photoStmt.all(n.id) })) });
+});
+
+// 新增笔记（multipart：assignment_id / note_time / content + photos 多图可选）
+router.post('/notes', uploadAttachment.array('photos', 9), (req, res) => {
+  const assignmentId = Number(req.body?.assignment_id);
+  const a = ownAssignment(assignmentId, req.user);
+  if (!a) return res.status(403).json({ ok: false, error: '只能为自己的值日记笔记' });
+  const content = String(req.body?.content ?? '').trim();
+  if (!content) return res.status(400).json({ ok: false, error: '请填写值日发现内容' });
+  // 时间：默认当前时间，也可由前端传 YYYY-MM-DD HH:MM
+  let noteTime = String(req.body?.note_time ?? '').trim();
+  if (!noteTime) {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    noteTime = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  const info = db.prepare('INSERT INTO duty_notes (assignment_id, teacher_id, note_time, content) VALUES (?,?,?,?)')
+    .run(assignmentId, req.user.teacher_id, noteTime, content);
+  const noteId = Number(info.lastInsertRowid);
+
+  const insPhoto = db.prepare('INSERT INTO duty_note_photos (note_id, filename, stored_path, size) VALUES (?,?,?,?)');
+  for (const f of req.files || []) {
+    insPhoto.run(noteId, decodeName(f.originalname), f.filename, f.size || 0);
+  }
+  logAudit(req.user.id, 'add_duty_note', `duty_notes:${noteId}`, `值日 ${a.duty_date} 记笔记，${(req.files || []).length} 张照片`);
+  return res.json({ ok: true, data: { id: noteId } });
+});
+
+// 编辑笔记（改内容/时间，不处理照片——照片走单独增删）
+router.patch('/notes/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const n = db.prepare('SELECT * FROM duty_notes WHERE id = ?').get(id);
+  if (!n) return res.status(404).json({ ok: false, error: '笔记不存在' });
+  if (!ownAssignment(n.assignment_id, req.user)) return res.status(403).json({ ok: false, error: '只能编辑自己的值日笔记' });
+  const content = String(req.body?.content ?? '').trim();
+  if (!content) return res.status(400).json({ ok: false, error: '请填写值日发现内容' });
+  const noteTime = String(req.body?.note_time ?? n.note_time ?? '').trim() || n.note_time;
+  db.prepare('UPDATE duty_notes SET content = ?, note_time = ? WHERE id = ?').run(content, noteTime, id);
+  return res.json({ ok: true, data: { id } });
+});
+
+// 给某条笔记追加照片（multipart：photos 多图）
+router.post('/notes/:id/photos', uploadAttachment.array('photos', 9), (req, res) => {
+  const id = Number(req.params.id);
+  const n = db.prepare('SELECT * FROM duty_notes WHERE id = ?').get(id);
+  if (!n) return res.status(404).json({ ok: false, error: '笔记不存在' });
+  if (!ownAssignment(n.assignment_id, req.user)) return res.status(403).json({ ok: false, error: '只能编辑自己的值日笔记' });
+  const insPhoto = db.prepare('INSERT INTO duty_note_photos (note_id, filename, stored_path, size) VALUES (?,?,?,?)');
+  for (const f of req.files || []) insPhoto.run(id, decodeName(f.originalname), f.filename, f.size || 0);
+  return res.json({ ok: true, data: { added: (req.files || []).length } });
+});
+
+// 删除某张笔记照片（磁盘 + 表）
+router.delete('/note-photos/:photoId', (req, res) => {
+  const pid = Number(req.params.photoId);
+  const p = db.prepare('SELECT * FROM duty_note_photos WHERE id = ?').get(pid);
+  if (!p) return res.status(404).json({ ok: false, error: '照片不存在' });
+  const n = db.prepare('SELECT * FROM duty_notes WHERE id = ?').get(p.note_id);
+  if (!n || !ownAssignment(n.assignment_id, req.user)) return res.status(403).json({ ok: false, error: '只能删除自己的笔记照片' });
+  try { fs.unlinkSync(path.join(UPLOAD_DIR, p.stored_path)); } catch { /* 忽略 */ }
+  db.prepare('DELETE FROM duty_note_photos WHERE id = ?').run(pid);
+  return res.json({ ok: true, data: { deleted: true } });
+});
+
+// 删除整条笔记（含照片）
+router.delete('/notes/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const n = db.prepare('SELECT * FROM duty_notes WHERE id = ?').get(id);
+  if (!n) return res.status(404).json({ ok: false, error: '笔记不存在' });
+  if (!ownAssignment(n.assignment_id, req.user)) return res.status(403).json({ ok: false, error: '只能删除自己的值日笔记' });
+  clearNotePhotos(id);
+  db.prepare('DELETE FROM duty_notes WHERE id = ?').run(id);
+  return res.json({ ok: true, data: { deleted: true } });
+});
+
+// 下载笔记照片（仅本人）
+router.get('/note-photos/:photoId/download', (req, res) => {
+  const pid = Number(req.params.photoId);
+  const p = db.prepare('SELECT * FROM duty_note_photos WHERE id = ?').get(pid);
+  if (!p) return res.status(404).json({ ok: false, error: '照片不存在' });
+  const n = db.prepare('SELECT * FROM duty_notes WHERE id = ?').get(p.note_id);
+  if (!n || !ownAssignment(n.assignment_id, req.user)) return res.status(403).json({ ok: false, error: '只能查看自己的笔记照片' });
+  res.download(path.join(UPLOAD_DIR, p.stored_path), p.filename);
+});
+
+// 导出某次值日的笔记为 markdown（图片 base64 内嵌），供老师下载为写日报素材
+router.get('/notes/export', (req, res) => {
+  const aid = Number(req.query.assignment_id);
+  const a = ownAssignment(aid, req.user);
+  if (!a) return res.status(403).json({ ok: false, error: '只能导出自己的值日笔记' });
+
+  const notes = db.prepare('SELECT * FROM duty_notes WHERE assignment_id = ? ORDER BY note_time, id').all(aid);
+  const photoStmt = db.prepare('SELECT filename, stored_path FROM duty_note_photos WHERE note_id = ?');
+
+  const lines = [];
+  lines.push(`# 值日笔记 · ${a.duty_date}`);
+  lines.push('');
+  const gradeLine = a.grade ? `年级：${a.grade}` : '年级：未指定';
+  lines.push(`- ${gradeLine}`);
+  lines.push(`- 教师：${req.user.name || req.user.username || ''}`);
+  lines.push('');
+  if (!notes.length) lines.push('（暂无笔记）');
+  notes.forEach((n, i) => {
+    lines.push(`## ${i + 1}. ${n.note_time || '（未填时间）'}`);
+    lines.push('');
+    lines.push(n.content);
+    const photos = photoStmt.all(n.id);
+    if (photos.length) {
+      lines.push('');
+      for (const p of photos) {
+        try {
+          const buf = fs.readFileSync(path.join(UPLOAD_DIR, p.stored_path));
+          const b64 = buf.toString('base64');
+          lines.push(`![${p.filename}](data:${mimeOf(p.filename)};base64,${b64})`);
+          lines.push('');
+        } catch { lines.push(`![${p.filename}](${p.stored_path})`); }
+      }
+    }
+    lines.push('');
+  });
+
+  const md = lines.join('\n');
+  const filename = `值日笔记_${a.duty_date}.md`;
+  res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  return res.send(md);
+});
+
 export default router;

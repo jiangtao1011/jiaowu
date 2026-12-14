@@ -472,6 +472,31 @@ CREATE TABLE IF NOT EXISTS duty_report_attachments (
 CREATE INDEX IF NOT EXISTS idx_duty_report_attachments_report ON duty_report_attachments(report_id);
 `);
 
+// ===== 值日笔记：值日老师当天的随手记录（时间 + 发现 + 可选照片），作为写日报的素材 =====
+// 挂在某次值日排班（duty_assignments）下，仅本人可见（不与审核流耦合）。
+// 照片存磁盘，duty_note_photos.stored_path 回链笔记。
+db.exec(`
+CREATE TABLE IF NOT EXISTS duty_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  assignment_id INTEGER NOT NULL REFERENCES duty_assignments(id),
+  teacher_id INTEGER NOT NULL REFERENCES teachers(id),
+  note_time TEXT NOT NULL,             -- 发现时间（YYYY-MM-DD HH:MM，可自由填）
+  content TEXT NOT NULL,               -- 值日发现
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_duty_notes_assignment ON duty_notes(assignment_id);
+
+CREATE TABLE IF NOT EXISTS duty_note_photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note_id INTEGER NOT NULL REFERENCES duty_notes(id),
+  filename TEXT NOT NULL,
+  stored_path TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_duty_note_photos_note ON duty_note_photos(note_id);
+`);
+
 // ===== 课务更正（更正单）：对「原申报记录之外」的课务（某日某类的晚自习/答疑等）做差额更正，
 // 差额在「生效日期」所在周期单期抵扣。自由登记，不关联原申报记录。 =====
 
