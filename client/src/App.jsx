@@ -33,6 +33,7 @@ import MobileInspection from './mobile/MobileInspection.jsx';
 import MobileAssessment from './mobile/MobileAssessment.jsx';
 import MobileCourses from './mobile/MobileCourses.jsx';
 import MobileCorrection from './mobile/MobileCorrection.jsx';
+import MobileDuty from './mobile/MobileDuty.jsx';
 import { RESULT_VIEW_ROLES } from './roles.js';
 
 function AuthGuard({ children }) {
@@ -112,6 +113,7 @@ function AppRoutes() {
         <Route path="assessment" element={<MobileAssessment />} />
         <Route path="courses" element={<MobileCourses />} />
         <Route path="correction" element={<MobileCorrection />} />
+        <Route path="duty" element={<MobileDuty />} />
         <Route path="notices" element={<MobileNotices />} />
         <Route path="me" element={<MobileMe onLogout={logout} />} />
       </Route>

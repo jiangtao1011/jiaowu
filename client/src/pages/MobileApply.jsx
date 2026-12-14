@@ -9,14 +9,6 @@ const STATUS = { pending: '待年级组长审核', grade_approved: '待课程中
 const STATUS_CLS = { pending: 'warn', grade_approved: 'info', approved: 'ok', rejected: '', withdrawn: 'info' };
 const TYPE_ICON = { 答疑: '问', 晚自习: '晚', 晚练: '练', 早自习: '早', 一对一: '一', 一对二: '二', 一对多: '多', 值日: '值' };
 
-// 值日日报状态 → 文案 + 徽标色
-const DUTY_STATUS = {
-  pending: { label: '待一审', cls: 'warn' },
-  grade_approved: { label: '待终审', cls: 'info' },
-  approved: { label: '已通过', cls: 'ok' },
-  rejected: { label: '已驳回', cls: 'danger' },
-};
-
 export default function MobileApply() {
   const location = useLocation();
   // 在移动壳内（/m/apply）作为 tab 时，嵌入壳视觉；独立 /apply 页保留原品牌 header
@@ -45,11 +37,6 @@ export default function MobileApply() {
   });
   const [periodCount, setPeriodCount] = useState(1);
   const [content, setContent] = useState('');
-  // 值日：我的排班 + 交日报
-  const [myDuties, setMyDuties] = useState([]);
-  const [dutyReportFor, setDutyReportFor] = useState(null); // 正在交日报的排班 { id, duty_date }
-  const [dutyReportContent, setDutyReportContent] = useState('');
-  const [dutyReportFiles, setDutyReportFiles] = useState([]);
 
   // 批量申报（教务员/年级组长）：公共字段填一次 + 教师多选
   const [batchCtx, setBatchCtx] = useState(null);
@@ -108,12 +95,6 @@ export default function MobileApply() {
     })();
   }, []);
 
-  // 拉取我的值日排班（值日老师视角）
-  const loadMyDuties = async () => {
-    try { setMyDuties((await api.get('/duty/my-duties')).data.data || []); } catch { /* 忽略 */ }
-  };
-  useEffect(() => { loadMyDuties(); }, []);
-
   const today = () => {
     const d = new Date();
     const p = (n) => String(n).padStart(2, '0');
@@ -139,27 +120,6 @@ export default function MobileApply() {
       setReviewFilter('');
       loadReviews();
     }
-    if (m === '值日') {
-      loadMyDuties();
-    }
-  };
-
-  // 提交值日日报（截图）
-  const submitDutyReport = async () => {
-    if (!dutyReportFor) return;
-    if (dutyReportFiles.length === 0) return toast.error('请上传日报截图');
-    const fd = new FormData();
-    fd.append('assignment_id', dutyReportFor.id);
-    if (dutyReportContent.trim()) fd.append('content', dutyReportContent.trim());
-    for (const f of dutyReportFiles) fd.append('attachments', f);
-    try {
-      await api.post('/duty/reports', fd);
-      toast.success('日报已提交，待审核');
-      setDutyReportFor(null);
-      setDutyReportContent('');
-      setDutyReportFiles([]);
-      loadMyDuties();
-    } catch (e) { toast.error(errMsg(e)); }
   };
 
   const submit = async () => {
@@ -297,16 +257,6 @@ export default function MobileApply() {
                   </div>
                   <div className="mapply-card-arrow">›</div>
                 </button>
-                {myDuties.length > 0 && (
-                  <button className="mapply-card" onClick={() => openMode('值日')}>
-                    <div className="mapply-card-icon duty">值</div>
-                    <div className="mapply-card-body">
-                      <div className="mapply-card-title">我的值日</div>
-                      <div className="mapply-card-desc">查看排班 · 交日报截图</div>
-                    </div>
-                    <div className="mapply-card-arrow">›</div>
-                  </button>
-                )}
               </>
             )}
             {canBatch && (
@@ -489,55 +439,6 @@ export default function MobileApply() {
           </div>
 
           <button className="mapply-submit" onClick={submit}>提交早自习申报</button>
-        </div>
-      )}
-
-      {/* 我的值日（查看排班 + 交日报截图） */}
-      {mode === '值日' && (
-        <div className="mapply-form">
-          <button className="mapply-back" onClick={() => setMode(null)}>‹ 返回</button>
-          <h2>我的值日</h2>
-          <p className="mapply-form-hint">查看你的值日排班；履职后上传日报截图，审核通过后计酬。</p>
-
-          {!dutyReportFor ? (
-            myDuties.length === 0
-              ? <p className="mapply-empty">暂无值日排班</p>
-              : myDuties.map((d) => (
-                  <div key={d.id} className="mapply-record">
-                    <div className="mapply-record-icon">值</div>
-                    <div className="mapply-record-body">
-                      <div className="mapply-record-line1">
-                        <span className="mapply-record-title">{d.duty_date}</span>
-                        <span className="period-tag period-值日">值日</span>
-                      </div>
-                      <div className="mapply-record-line2">{d.grade ? `${d.grade}` : ''}{d.note ? ` · ${d.note}` : ''}</div>
-                    </div>
-                    <div className="mapply-record-side">
-                      {d.report_id
-                        ? <span className={`badge ${(DUTY_STATUS[d.report_status] || {}).cls || 'warn'}`}>{(DUTY_STATUS[d.report_status] || {}).label || d.report_status}</span>
-                        : <button className="btn sm primary" onClick={() => setDutyReportFor({ id: d.id, duty_date: d.duty_date })}>交日报</button>}
-                    </div>
-                  </div>
-                ))
-          ) : (
-            <>
-              <div className="mapply-field">
-                <label>值日日期</label>
-                <input value={dutyReportFor.duty_date} readOnly />
-              </div>
-              <div className="mapply-field">
-                <label>日报截图（必填）*</label>
-                <input type="file" accept="image/*" multiple onChange={(e) => setDutyReportFiles([...e.target.files])} />
-                {dutyReportFiles.length > 0 && <p className="mapply-form-hint" style={{ marginBottom: 0 }}>已选 {dutyReportFiles.length} 张图片</p>}
-              </div>
-              <div className="mapply-field">
-                <label>内容说明（选填）</label>
-                <textarea rows={3} value={dutyReportContent} onChange={(e) => setDutyReportContent(e.target.value)} placeholder="如 早自习出勤正常，晚自习答疑 X 人" />
-              </div>
-              <button className="mapply-submit" onClick={submitDutyReport}>提交日报</button>
-              <button className="mapply-back" style={{ marginTop: 12, textAlign: 'center', display: 'block' }} onClick={() => { setDutyReportFor(null); setDutyReportContent(''); setDutyReportFiles([]); }}>‹ 返回列表</button>
-            </>
-          )}
         </div>
       )}
 

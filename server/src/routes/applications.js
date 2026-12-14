@@ -150,6 +150,38 @@ router.put('/batch-config', authRequired, roleRequired(...DIRECTOR_ROLES), (req,
   return res.json({ ok: true, data: { selected: cleaned } });
 });
 
+// ===== 值日课务申报类型设置（app_settings key=duty_apply_types，JSON 数组） =====
+// 值日老师在「我的值日」里替本年级老师批量申报的课务类型，可自定义启用哪些。
+const DUTY_APPLY_DEFAULT = ['早自习', '晚自习', '晚练', '晚晚练'];
+const DUTY_APPLY_CANDIDATES = ['早自习', '晚自习', '晚练', '晚晚练'];
+
+// 读取已启用的值日申报类型名数组；无配置返回默认四项。
+function dutyApplyTypes() {
+  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'duty_apply_types'").get();
+  if (!row?.value) return [...DUTY_APPLY_DEFAULT];
+  try {
+    const arr = JSON.parse(row.value);
+    return Array.isArray(arr) ? arr.filter((n) => DUTY_APPLY_CANDIDATES.includes(n)) : [...DUTY_APPLY_DEFAULT];
+  } catch { return [...DUTY_APPLY_DEFAULT]; }
+}
+
+// 值日申报类型配置：候选 + 已启用（登录即可读；教务主任/admin 可改）
+router.get('/duty-apply-types', authRequired, (req, res) => {
+  const selected = dutyApplyTypes();
+  return res.json({ ok: true, data: { candidates: DUTY_APPLY_CANDIDATES, selected } });
+});
+
+router.put('/duty-apply-types', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const { selected = [] } = req.body || {};
+  if (!Array.isArray(selected)) return res.status(400).json({ ok: false, error: 'selected 需为数组' });
+  const cleaned = selected.map((s) => String(s).trim()).filter((n) => DUTY_APPLY_CANDIDATES.includes(n));
+  db.prepare(`INSERT INTO app_settings (key, value) VALUES ('duty_apply_types', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now','localtime')`)
+    .run(JSON.stringify(cleaned));
+  logAudit(req.user.id, 'update_duty_apply_types', 'app_settings', `值日申报类型=${cleaned.join('、') || '（空）'}`);
+  return res.json({ ok: true, data: { selected: cleaned } });
+});
+
 // ===== 一次时长设置（按次计酬：一次 = 多少分钟，按比例折算次数） =====
 const DEFAULT_ONCE_DURATION = 90;
 
@@ -675,6 +707,96 @@ router.post('/batch', authRequired, roleRequired(...BATCH_ROLES), (req, res) => 
   });
 
   logAudit(req.user.id, 'batch_apply_qna', 'qna_lessons', `批量申报 ${inserted} 条${errors.length ? `，失败 ${errors.length} 条` : ''}`);
+  return res.json({ ok: true, data: { inserted, errors } });
+});
+
+// ===== 值日老师批量申报（教师角色，替本年级老师记录当天课务） =====
+// 值日老师是考勤执行角色：在被安排值日的当天，替本年级老师批量申报早读/晚自习/晚练/晚晚练。
+// 与 POST /batch 的区别：仅教师角色可用；年级锁定值日排班年级；日期锁定值日当天；类型可配置。
+
+// 解析某次值日排班对应的年级：排班年级优先，回退老师任教年级
+function dutyGradeOf(a, teacherId) {
+  if (a.grade) return a.grade;
+  const row = db.prepare(`
+    SELECT DISTINCT c.grade FROM schedules s
+    JOIN classes c ON c.id = s.class_id
+    WHERE s.teacher_id = ? AND c.grade IS NOT NULL AND c.grade != ''
+    ORDER BY c.grade LIMIT 1`).get(teacherId);
+  return row?.grade || null;
+}
+
+// 值日老师批量申报上下文：本次值日的年级、日期、本年级教师、行政班、可选类型
+router.get('/duty-batch-context', authRequired, roleRequired('教师'), (req, res) => {
+  const teacherId = req.user.teacher_id ?? null;
+  if (!teacherId) return res.status(400).json({ ok: false, error: '账号未绑定教师档案，无法值日申报' });
+  const dutyId = Number(req.query.duty_id);
+  const a = db.prepare('SELECT * FROM duty_assignments WHERE id = ?').get(dutyId);
+  if (!a || a.teacher_id !== teacherId) return res.status(404).json({ ok: false, error: '值日排班不存在' });
+  const grade = dutyGradeOf(a, teacherId);
+  if (!grade) return res.status(400).json({ ok: false, error: '无法确定值日年级，请先在值日排班里填写年级' });
+
+  // 本年级教师：任教该年级（从课表推导）+ 值日老师本人
+  const ids = new Set(db.prepare(`
+    SELECT DISTINCT s.teacher_id FROM schedules s
+    JOIN classes c ON c.id = s.class_id
+    WHERE c.grade = ? AND s.teacher_id IS NOT NULL`).all(grade).map((r) => r.teacher_id));
+  ids.add(teacherId);
+  const teachers = [...ids].length
+    ? db.prepare(`SELECT id, name, subject FROM teachers WHERE id IN (${[...ids].map(() => '?').join(',')}) ORDER BY name`).all(...[...ids])
+    : [];
+  const classes = db.prepare("SELECT id, name, grade FROM classes WHERE type = '行政班' AND grade = ? ORDER BY name").all(grade);
+  const types = dutyApplyTypes().map((name) => ({ name, kind: isCoefficientType(name) ? 'coef' : 'pay' }));
+  return res.json({ ok: true, data: { duty_date: a.duty_date, grade, teachers, classes, types } });
+});
+
+// 值日老师批量申报提交：items 每条为一个老师的一条课务记录
+router.post('/duty-batch', authRequired, roleRequired('教师'), (req, res) => {
+  const teacherId = req.user.teacher_id ?? null;
+  if (!teacherId) return res.status(400).json({ ok: false, error: '账号未绑定教师档案，无法值日申报' });
+  const { duty_id, period_type, items } = req.body || {};
+  if (!dutyApplyTypes().includes(period_type)) return res.status(400).json({ ok: false, error: '值日申报类型无效或未启用' });
+  if (!Array.isArray(items) || !items.length) return res.status(400).json({ ok: false, error: '请至少选择一位老师' });
+
+  const a = db.prepare('SELECT * FROM duty_assignments WHERE id = ?').get(Number(duty_id));
+  if (!a || a.teacher_id !== teacherId) return res.status(404).json({ ok: false, error: '值日排班不存在' });
+  const grade = dutyGradeOf(a, teacherId);
+  if (!grade) return res.status(400).json({ ok: false, error: '无法确定值日年级，请先在值日排班里填写年级' });
+
+  let inserted = 0;
+  const errors = [];
+  items.forEach((it, idx) => {
+    const line = idx + 1;
+    try {
+      const tid = it.teacher_id ? Number(it.teacher_id) : null;
+      const t = tid ? db.prepare('SELECT id, subject FROM teachers WHERE id = ?').get(tid) : null;
+      if (!t) throw new Error('老师不存在');
+      // 限本年级：非本人时，老师任教年级须包含值日年级
+      if (tid !== teacherId) {
+        const teaches = db.prepare(`
+          SELECT 1 FROM schedules s JOIN classes c ON c.id = s.class_id
+          WHERE s.teacher_id = ? AND c.grade = ? LIMIT 1`).get(tid, grade);
+        if (!teaches) throw new Error('仅可申报本年级老师');
+      }
+      // 晚自习为班级级：班级必填且在本年级内
+      let classId = null;
+      if (period_type === '晚自习') {
+        if (!it.class_id) throw new Error('晚自习需选择班级');
+        const c = db.prepare("SELECT id FROM classes WHERE id = ? AND type = '行政班' AND grade = ?").get(Number(it.class_id), grade);
+        if (!c) throw new Error('班级无效或不在本年级');
+        classId = c.id;
+      }
+      const id = insertQnaPending({
+        grade, subject: t.subject || '', teacher_id: tid, class_id: classId,
+        date: a.duty_date, period_count: it.period_count, period_type, content: it.content || null,
+      }, req.user.id, null);
+      inserted++;
+      logAudit(req.user.id, 'duty_batch_apply_qna', `qna_lessons:${id}`, `值日申报第 ${line} 行`);
+    } catch (e) {
+      errors.push(`第 ${line} 行：${e.message}`);
+    }
+  });
+
+  logAudit(req.user.id, 'duty_batch_apply_qna', 'qna_lessons', `值日申报 ${inserted} 条${errors.length ? `，失败 ${errors.length} 条` : ''}`);
   return res.json({ ok: true, data: { inserted, errors } });
 });
 

@@ -79,6 +79,7 @@ export default function MobileMe({ onLogout }) {
             <Link to="/m/courses" className="mlist-link"><div className="mitem"><div className="mitem-main"><div className="mitem-title">课程填报</div><div className="mitem-sub">竞赛课、私人订制、心理课等</div></div><span className="mitem-side">›</span></div></Link>
             <Link to="/m/correction" className="mlist-link"><div className="mitem"><div className="mitem-main"><div className="mitem-title">课务更正</div><div className="mitem-sub">误报/错报，发起更正申请</div></div><span className="mitem-side">›</span></div></Link>
             <Link to="/m/substitute" className="mlist-link"><div className="mitem"><div className="mitem-main"><div className="mitem-title">代课调课</div><div className="mitem-sub">发起代课/调课申请</div></div><span className="mitem-side">›</span></div></Link>
+            <Link to="/m/duty" className="mlist-link"><div className="mitem"><div className="mitem-main"><div className="mitem-title">我的值日</div><div className="mitem-sub">查看排班 · 交日报 · 申报当天课务</div></div><span className="mitem-side">›</span></div></Link>
           </>
         )}
         {canSeeInspection && (

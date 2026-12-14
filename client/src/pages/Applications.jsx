@@ -166,19 +166,41 @@ export default function Applications() {
   const [dutyReviewOpen, setDutyReviewOpen] = useState(false); // 值日日报审核弹窗
   const [dutyImportFile, setDutyImportFile] = useState(null); // 值日批量导入文件
   const [dutyImportPreview, setDutyImportPreview] = useState(null); // { token, rows, summary }
+  const [dutyApplyTypes, setDutyApplyTypes] = useState(null); // 值日课务申报类型配置 { candidates, selected }
   const loadDuty = async () => {
     try {
-      const [t, a, r] = await Promise.all([
+      const [t, a, r, dat] = await Promise.all([
         api.get('/duty/tiers'),
         api.get('/duty/assignments'),
         api.get('/duty/reports', { params: dutyReportStatus ? { status: dutyReportStatus } : {} }),
+        api.get('/applications/duty-apply-types'),
       ]);
       setDutyTiers(t.data.data.tiers || []);
       setDutyAssignments(a.data.data);
       setDutyReports(r.data.data);
+      setDutyApplyTypes(dat.data.data || null);
     } catch (e) { setError(errMsg(e)); }
   };
   useEffect(() => { if (isDutyArrange) loadDuty(); }, [dutyReportStatus]);
+
+  // 值日课务申报类型：勾选 + 保存
+  const toggleDutyApplyType = (name) => {
+    setDutyApplyTypes((prev) => {
+      if (!prev) return prev;
+      const selected = prev.selected.includes(name)
+        ? prev.selected.filter((n) => n !== name)
+        : [...prev.selected, name];
+      return { ...prev, selected };
+    });
+  };
+  const saveDutyApplyTypes = async () => {
+    if (!dutyApplyTypes) return;
+    try {
+      await api.put('/applications/duty-apply-types', { selected: dutyApplyTypes.selected });
+      toast.success('值日申报类型已保存');
+      loadDuty();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
 
   // 安排值日
   const submitDuty = async () => {
@@ -1311,6 +1333,33 @@ export default function Applications() {
               <button className="btn sm" onClick={previewDutyImport} disabled={!dutyImportFile}>预览</button>
               <button className="btn sm ghost" onClick={downloadDutyTemplate}>下载模板</button>
             </div>
+          </div>
+
+          {/* 值日课务申报类型配置 */}
+          <div className="card">
+            <div className="card-head">
+              <h3>值日申报类型</h3>
+              <span className="hint">值日老师在「我的值日」里可替本年级老师批量申报的课务类型</span>
+            </div>
+            {!dutyApplyTypes ? (
+              <p className="muted" style={{ margin: 0 }}>加载中…</p>
+            ) : (
+              <>
+                <div className="checkbox-list">
+                  {dutyApplyTypes.candidates.map((n) => (
+                    <label key={n} className="checkbox">
+                      <input type="checkbox" checked={dutyApplyTypes.selected.includes(n)} onChange={() => toggleDutyApplyType(n)} />
+                      {n}
+                    </label>
+                  ))}
+                </div>
+                <div className="toolbar" style={{ marginTop: 14, marginBottom: 0 }}>
+                  <span className="hint">未勾选的类型不会出现在值日老师的申报里</span>
+                  <span className="spacer" />
+                  <button className="btn primary sm" onClick={saveDutyApplyTypes}>保存类型</button>
+                </div>
+              </>
+            )}
           </div>
 
           {/* 值日排班 */}
