@@ -25,6 +25,7 @@ import correctionRoutes from './routes/correction.js';
 import parentRoutes from './routes/parent.js';
 import adminRoutes from './routes/admin.js';
 import datacenterRoutes from './routes/datacenter.js';
+import monitorRoutes from './routes/monitor.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -63,6 +64,7 @@ app.use('/api/corrections', correctionRoutes);
 app.use('/api/parent', parentRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/datacenter', datacenterRoutes);
+app.use('/api/monitor', monitorRoutes);
 
 // 404
 app.use('/api', (req, res) => res.status(404).json({ ok: false, error: '接口不存在' }));

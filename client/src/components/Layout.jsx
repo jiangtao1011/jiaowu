@@ -18,6 +18,7 @@ const GROUPS = [
     label: '统计与资料',
     items: [
       { to: '/stats', label: '统计中心' },
+      { to: '/monitor', label: '课务监控' },
       { to: '/assessment', label: '教学业绩' },
       { to: '/assistant', label: 'AI 助手', hideReadonly: true },
       { to: '/notices', label: '通知' },

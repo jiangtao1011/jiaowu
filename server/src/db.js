@@ -536,6 +536,43 @@ CREATE INDEX IF NOT EXISTS idx_correction_orders_teacher ON correction_orders(te
 CREATE INDEX IF NOT EXISTS idx_correction_orders_status ON correction_orders(status);
 `);
 
+// ===== 课务监控：应报模板（数量级：年级 × 课务类型 = 一个监控项目）=====
+// 供监控看板比对「应报 vs 实报」抓漏报/多报。实报不落库，实时从 qna_lessons 按日期聚合。
+// 每个「监控项目」一行：enabled 开关 + counts JSON（周几 -> 应报节数）。
+db.exec(`
+CREATE TABLE IF NOT EXISTS monitor_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  grade TEXT NOT NULL,
+  period_type TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,   -- 监控开关：1 监控 / 0 停用
+  counts TEXT,                          -- JSON {"1":3,"2":3,...}：周几(1-7) -> 应报节数
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  updated_at TEXT,
+  UNIQUE(grade, period_type)
+);
+`);
+
+// 迁移：旧 monitor_templates（grade × type × 周几 各一行）→ monitor_items（grade × type 一行 + counts JSON）。
+// 旧表若无数据则直接丢弃；有数据按 (grade, period_type) 归并进 counts。
+{
+  const old = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='monitor_templates'").get();
+  if (old) {
+    const rows = db.prepare('SELECT grade, period_type, day_of_week, expected_count FROM monitor_templates').all();
+    if (rows.length) {
+      const items = new Map(); // key -> { grade, period_type, counts }
+      for (const r of rows) {
+        const k = `${r.grade}|${r.period_type}`;
+        if (!items.has(k)) items.set(k, { grade: r.grade, period_type: r.period_type, counts: {} });
+        items.get(k).counts[String(r.day_of_week)] = r.expected_count;
+      }
+      const ins = db.prepare('INSERT INTO monitor_items (grade, period_type, enabled, counts) VALUES (?,?,1,?)');
+      for (const v of items.values()) ins.run(v.grade, v.period_type, JSON.stringify(v.counts));
+      console.log(`已迁移 ${items.size} 个监控项目从 monitor_templates 到 monitor_items`);
+    }
+    db.exec('DROP TABLE monitor_templates');
+  }
+}
+
 
 // 迁移：为旧库补充 schedules.term 列
 ensureColumn('schedules', 'term', "TEXT NOT NULL DEFAULT '常规'");

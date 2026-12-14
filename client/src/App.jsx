@@ -18,6 +18,7 @@ import Stats from './pages/Stats.jsx';
 import Assessment from './pages/Assessment.jsx';
 import Assistant from './pages/Assistant.jsx';
 import Admin from './pages/Admin.jsx';
+import Monitor from './pages/Monitor.jsx';
 import MobileApply from './pages/MobileApply.jsx';
 import CourseApply from './pages/CourseApply.jsx';
 import ParentApply from './pages/ParentApply.jsx';
@@ -141,6 +142,7 @@ function AppRoutes() {
         <Route path="stats" element={<Stats />} />
         <Route path="assessment" element={<Assessment />} />
         <Route path="assistant" element={<Assistant />} />
+        <Route path="monitor" element={<Monitor />} />
         <Route path="users" element={<Users />} />
         <Route path="admin" element={<Admin />} />
       </Route>

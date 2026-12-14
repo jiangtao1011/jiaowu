@@ -2688,3 +2688,29 @@ label.check input { width: auto; margin: 0; cursor: pointer; }
 .mplan-link-box { width: 100%; display: flex; align-items: center; gap: 8px; }
 .mplan-link { flex: 1; min-width: 0; font-size: 11px; color: var(--muted); word-break: break-all; }
 .mplan-hint { font-size: 11.5px; color: var(--muted); margin: 0; }
+
+/* ============ 课务监控 ============ */
+.monitor-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+.monitor-bar input[type="date"] { width: 160px; }
+.monitor-dow { font-size: 14px; font-weight: 600; color: var(--text-soft); }
+.modal.wide { max-width: 960px; }
+.mon-row-missing td { background: var(--danger-soft); }
+.mon-row-over td { background: var(--warn-bg); }
+.mon-row-unconfigured td { background: var(--warn-bg); }
+.mon-row-holiday td { background: var(--bg); }
+
+/* ============ 课务监控：监控项目配置 ============ */
+.monitor-item-group { border: 1px solid var(--border); border-radius: 10px; margin-bottom: 12px; overflow: hidden; }
+.monitor-item-group-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: var(--bg); border-bottom: 1px solid var(--border); }
+.monitor-item-group-head .strong { font-size: 14px; }
+.monitor-item-group-head .muted { font-size: 12px; }
+.monitor-days-head { display: grid; grid-template-columns: 148px repeat(7, 1fr); gap: 8px; padding: 6px 14px; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.monitor-days-head > span { text-align: center; }
+.monitor-days-head > span:first-child { text-align: left; }
+.monitor-item-row { display: grid; grid-template-columns: 148px repeat(7, 1fr); gap: 8px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.monitor-item-row:last-child { border-bottom: none; }
+.monitor-item-row.off { opacity: 0.55; }
+.monitor-grade-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.monitor-grade-name { font-size: 13.5px; font-weight: 500; }
+.monitor-item-row input[type="number"] { width: 100%; padding: 6px 8px; text-align: center; font-size: 13px; }
+.mon-row-disabled td { background: var(--bg); color: var(--muted); }
