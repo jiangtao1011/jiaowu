@@ -359,6 +359,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); }
 .btn.danger:hover { background: var(--danger-soft); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--text-soft); }
 .btn.ghost:hover { background: var(--bg); }
+.btn.warn { color: var(--warn-strong); border-color: var(--warn-border); background: var(--warn-soft); }
+.btn.warn:hover { background: var(--warn-bg); border-color: var(--warn); }
 .btn.sm { padding: 5px 11px; font-size: 12.5px; }
 .btn.xs { padding: 3px 8px; font-size: 12px; border-radius: 6px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }

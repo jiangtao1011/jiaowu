@@ -232,7 +232,7 @@ export default function Assistant() {
               <h3>配置 AI 助手</h3>
               <button className="btn ghost" onClick={() => setShowConfig(false)}>关闭</button>
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>填写 DeepSeek API Key，用于把自然语言转成结构化参数。Key 只保存在服务器，不会下发到浏览器。</p>
+            <p className="muted" style={{ marginTop: 0 }}>Key 只保存在服务器，不会下发到浏览器</p>
             <div className="form-row">
               <label>DeepSeek API Key</label>
               <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-..." />

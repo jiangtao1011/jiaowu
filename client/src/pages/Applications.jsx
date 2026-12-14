@@ -148,9 +148,12 @@ export default function Applications() {
   };
 
   const rejectTeacherTask = async (t) => {
+    const note = window.prompt('请输入驳回理由', '');
+    if (note == null) return;
+    if (!note.trim()) return toast.error('请填写驳回理由');
     if (!(await toast.confirm(`驳回「${t.title}」？`, { danger: true }))) return;
     try {
-      await api.post(`/applications/teacher-tasks/${t.id}/reject`);
+      await api.post(`/applications/teacher-tasks/${t.id}/reject`, { review_note: note.trim() });
       toast.success('已驳回');
       loadTeacherTasks();
     } catch (e) { toast.error(errMsg(e)); }
@@ -167,21 +170,25 @@ export default function Applications() {
   const [dutyImportFile, setDutyImportFile] = useState(null); // 值日批量导入文件
   const [dutyImportPreview, setDutyImportPreview] = useState(null); // { token, rows, summary }
   const [dutyApplyTypes, setDutyApplyTypes] = useState(null); // 值日课务申报类型配置 { candidates, selected }
+  const [dutyTiersText, setDutyTiersText] = useState('');       // 值日档位金额编辑（逗号分隔）
+  const [dutyFrom, setDutyFrom] = useState('');                  // 排班日期筛选起
+  const [dutyTo, setDutyTo] = useState('');                      // 排班日期筛选止
   const loadDuty = async () => {
     try {
       const [t, a, r, dat] = await Promise.all([
         api.get('/duty/tiers'),
-        api.get('/duty/assignments'),
+        api.get('/duty/assignments', { params: { from: dutyFrom || undefined, to: dutyTo || undefined } }),
         api.get('/duty/reports', { params: dutyReportStatus ? { status: dutyReportStatus } : {} }),
         api.get('/applications/duty-apply-types'),
       ]);
       setDutyTiers(t.data.data.tiers || []);
+      setDutyTiersText((t.data.data.tiers || []).join('、'));
       setDutyAssignments(a.data.data);
       setDutyReports(r.data.data);
       setDutyApplyTypes(dat.data.data || null);
     } catch (e) { setError(errMsg(e)); }
   };
-  useEffect(() => { if (isDutyArrange) loadDuty(); }, [dutyReportStatus]);
+  useEffect(() => { if (isDutyArrange) loadDuty(); }, [dutyReportStatus, dutyFrom, dutyTo]);
 
   // 值日课务申报类型：勾选 + 保存
   const toggleDutyApplyType = (name) => {
@@ -198,6 +205,17 @@ export default function Applications() {
     try {
       await api.put('/applications/duty-apply-types', { selected: dutyApplyTypes.selected });
       toast.success('值日申报类型已保存');
+      loadDuty();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  // 保存值日档位金额（逗号/顿号分隔）
+  const saveDutyTiers = async () => {
+    const tiers = dutyTiersText.split(/[,，、\s]+/).map((s) => Number(s)).filter((n) => Number.isFinite(n) && n > 0);
+    if (!tiers.length) return toast.error('请至少填写一个正数金额');
+    try {
+      await api.put('/applications/duty-pays', { tiers });
+      toast.success('值日档位已保存');
       loadDuty();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -835,7 +853,7 @@ export default function Applications() {
             <button className={`apply-settings-head apply-settings-toggle ${settingsOpen ? '' : 'collapsed'}`} onClick={() => setSettingsOpen((v) => !v)} type="button">
               <h3>申报设置</h3>
               <span className="apply-settings-toggle-right">
-                <span className="hint">控制教师手机端自主申报的表单与可选类型</span>
+                <span className="hint">申报设置</span>
                 <span className={`apply-settings-arrow ${settingsOpen ? 'open' : ''}`}>▾</span>
               </span>
             </button>
@@ -851,7 +869,7 @@ export default function Applications() {
                         显示节数
                         <span className={`setting-state ${showPeriodCount ? 'on' : 'off'}`}>{showPeriodCount ? '已开启' : '已关闭'}</span>
                       </div>
-                      <div className="setting-desc">教师手机端申报（答疑 / 晚自习 / 早自习 / 批量）是否显示「节数」；关闭后默认按 1 节计。</div>
+                      <div className="setting-desc">是否在教师手机端显示「节数」</div>
                     </div>
                     <label className="switch" title={showPeriodCount ? '点击关闭' : '点击开启'}>
                       <input type="checkbox" checked={showPeriodCount} onChange={toggleShowPeriodCount} />
@@ -863,7 +881,7 @@ export default function Applications() {
                     <div className="setting-icon">时</div>
                     <div className="setting-info">
                       <div className="setting-title">一次时长</div>
-                      <div className="setting-desc">一对一等按次计酬课程，「一次」的时长标准（分钟）。上报时长按「时长 ÷ 一次时长」折算次数。</div>
+                      <div className="setting-desc">按次计酬课程「一次」的时长标准</div>
                     </div>
                     <div className="setting-input-wrap">
                       <input
@@ -882,7 +900,6 @@ export default function Applications() {
                 <div className="setting-section">
                   <div className="setting-section-title">
                     批量申报类型
-                    <span className="hint">未勾选的类型不会出现在手机端「批量申报」里</span>
                   </div>
                   {!batchTypes ? <p className="muted" style={{ margin: 0 }}>加载中…</p> : (
                     <>
@@ -1120,7 +1137,7 @@ export default function Applications() {
                           <td colSpan={7}>
                             <span className={`app-date-arrow ${showLegacyCustom ? 'open' : ''}`}>▸</span>
                             <strong className="app-date-label">旧私人订制课（已停用，{legacy.length} 门）</strong>
-                            <span className="hint" style={{ marginLeft: 8 }}>一对一/一对二/一对多已改走「私人定制」</span>
+                            <span className="hint" style={{ marginLeft: 8 }}>已改走「私人定制」</span>
                           </td>
                         </tr>
                       )}
@@ -1257,7 +1274,7 @@ export default function Applications() {
                           </div>
                         ) : (
                           <span className="muted" style={{ fontSize: 12 }}>
-                            {t.status === 'approved' && t.confirm_url ? (
+                            {t.status === 'rejected' && t.review_note ? `驳回：${t.review_note}` : t.status === 'approved' && t.confirm_url ? (
                               <a href={t.confirm_url} target="_blank" rel="noreferrer" style={{ color: 'var(--primary)', wordBreak: 'break-all' }}>{t.confirm_url}</a>
                             ) : '—'}
                           </span>
@@ -1339,7 +1356,6 @@ export default function Applications() {
           <div className="card">
             <div className="card-head">
               <h3>值日申报类型</h3>
-              <span className="hint">值日老师在「我的值日」里可替本年级老师批量申报的课务类型</span>
             </div>
             {!dutyApplyTypes ? (
               <p className="muted" style={{ margin: 0 }}>加载中…</p>
@@ -1354,7 +1370,6 @@ export default function Applications() {
                   ))}
                 </div>
                 <div className="toolbar" style={{ marginTop: 14, marginBottom: 0 }}>
-                  <span className="hint">未勾选的类型不会出现在值日老师的申报里</span>
                   <span className="spacer" />
                   <button className="btn primary sm" onClick={saveDutyApplyTypes}>保存类型</button>
                 </div>
@@ -1362,9 +1377,30 @@ export default function Applications() {
             )}
           </div>
 
+          {/* 值日档位金额配置 */}
+          <div className="card">
+            <div className="card-head">
+              <h3>值日档位金额</h3>
+            </div>
+            <div className="toolbar" style={{ marginBottom: 0 }}>
+              <input value={dutyTiersText} onChange={(e) => setDutyTiersText(e.target.value)} placeholder="多个金额用逗号分隔，如 60、120、200" style={{ flex: 1 }} />
+              <button className="btn primary sm" onClick={saveDutyTiers}>保存档位</button>
+            </div>
+            <p className="muted" style={{ margin: '10px 0 0', fontSize: 12 }}>安排值日时从这些档位中选一个作为该教师当天的值日补贴金额。</p>
+          </div>
+
           {/* 值日排班 */}
           <div className="card">
-            <div className="card-head"><h3>值日排班</h3><span className="hint">{dutyAssignments.length} 条</span></div>
+            <div className="card-head">
+              <h3>值日排班</h3>
+              <span className="hint">{dutyAssignments.length} 条</span>
+            </div>
+            <div className="toolbar" style={{ marginBottom: 10 }}>
+              <input type="date" value={dutyFrom} onChange={(e) => setDutyFrom(e.target.value)} title="开始日期" />
+              <span className="muted" style={{ fontSize: 13 }}>至</span>
+              <input type="date" value={dutyTo} onChange={(e) => setDutyTo(e.target.value)} title="结束日期" />
+              <button className="btn sm ghost" onClick={() => { setDutyFrom(''); setDutyTo(''); }}>清除</button>
+            </div>
             {dutyAssignments.length === 0 ? (
               <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>暂无值日排班，用上方表单或批量导入安排</p>
             ) : (
@@ -1551,7 +1587,7 @@ export default function Applications() {
                   <div className="switch-row" style={{ gridColumn: '1 / -1' }}>
                     <div className="switch-info">
                       <div className="switch-info-title">支持收费</div>
-                      <div className="switch-info-desc">开启后，教师填报时可选择「收费/不收费」；收费需填学生名单，金额由审核时人工输入</div>
+                      <div className="switch-info-desc">教师填报时可选「收费/不收费」</div>
                     </div>
                     <label className="switch" title={taskForm.chargeable ? '点击关闭' : '点击开启'}>
                       <input type="checkbox" checked={taskForm.chargeable} onChange={(e) => setTaskForm({ ...taskForm, chargeable: e.target.checked })} />
@@ -1567,7 +1603,7 @@ export default function Applications() {
                   <span className="spacer" />
                   <button type="button" className="btn sm" onClick={addField}>+ 添加字段</button>
                 </div>
-                {fieldList.length === 0 && <p className="muted">尚未添加自定义字段；教师填报时只需填「课时数 + 上课日期」。</p>}
+                {fieldList.length === 0 && <p className="muted">暂无自定义字段</p>}
                 {fieldList.map((f, i) => (
                   <div key={i} className="form-grid" style={{ marginBottom: 8 }}>
                     <div><label>字段名</label><input value={f.label} onChange={(e) => setField(i, 'label', e.target.value)} placeholder="如 辅导专题" /></div>
@@ -1634,13 +1670,13 @@ export default function Applications() {
                     const avg = Math.round((fee / n) * 100) / 100;
                     return <span className="cr-hint">共 {n} 人，人均约 {avg} 元</span>;
                   }
-                  return <span className="cr-hint">学生实际缴纳的总费用，用于缴费留档，不等于老师课酬</span>;
+                  return <span className="cr-hint">缴费留档，不等于老师课酬</span>;
                 })()}
               </div>
               <div className="cr-field">
                 <label>老师课酬（元）</label>
                 <input type="number" min="0" step="1" placeholder="如 300" value={chargeTeacherPay} onChange={(e) => setChargeTeacherPay(e.target.value)} />
-                <span className="cr-hint">发放给老师的课酬金额，计入老师课酬统计</span>
+                <span className="cr-hint">计入老师课酬统计</span>
               </div>
             </div>
 
@@ -1707,7 +1743,7 @@ export default function Applications() {
               <h3>家长申请入口</h3>
               <button className="btn ghost sm" onClick={() => setParentEntryModal(false)}>关闭</button>
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>家长手机扫码，直达「私人定制课程（一对一）」申请页。</p>
+            <p className="muted" style={{ marginTop: 0 }}>家长扫码直达申请页</p>
             <div className="share-body">
               <div className="share-qr">
                 {parentEntryQr

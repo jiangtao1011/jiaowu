@@ -15,17 +15,22 @@ export default function MobileDuty() {
   const toast = useToast();
   const user = JSON.parse(localStorage.getItem('edu_user') || '{}');
   const isTeacher = user.role === '教师'; // 课务申报仅教师角色可用
+  const isReviewer = ['admin', '教务主任', '年级组长'].includes(user.role); // 值日日报审核
 
   const [myDuties, setMyDuties] = useState([]);
+  const [reports, setReports] = useState([]);   // 待审核日报（审核视角）
   const [showPeriodCount, setShowPeriodCount] = useState(true);
 
-  // 子视图：null(列表) | 'report'(交日报) | 'apply'(批量申报课务)
+  // 子视图：null(列表) | 'report'(交日报) | 'apply'(批量申报课务) | 'review'(审核日报)
   const [view, setView] = useState(null);
 
   // 交日报
   const [dutyReportFor, setDutyReportFor] = useState(null); // { id, duty_date }
   const [dutyReportContent, setDutyReportContent] = useState('');
   const [dutyReportFiles, setDutyReportFiles] = useState([]);
+
+  // 审核日报
+  const [reviewStatus, setReviewStatus] = useState('pending');
 
   // 批量申报课务
   const [applyFor, setApplyFor] = useState(null); // { id, duty_date }
@@ -36,8 +41,18 @@ export default function MobileDuty() {
   const [selectedTeachers, setSelectedTeachers] = useState([]); // 教师 id 字符串数组
   const [teacherQuery, setTeacherQuery] = useState('');
 
+  // 本地今天（YYYY-MM-DD），判断值日是否当天
+  const todayStr = (() => {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  })();
+
   const loadMyDuties = async () => {
     try { setMyDuties((await api.get('/duty/my-duties')).data.data || []); } catch { /* 忽略 */ }
+  };
+  const loadReports = async (status) => {
+    try { setReports((await api.get('/duty/reports', { params: status ? { status } : {} })).data.data || []); } catch { /* 忽略 */ }
   };
   useEffect(() => {
     loadMyDuties();
@@ -66,6 +81,21 @@ export default function MobileDuty() {
       await api.post('/duty/reports', fd);
       toast.success('日报已提交，待审核');
       setView(null);
+      loadMyDuties();
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  // ===== 审核日报 =====
+  const openReview = async () => {
+    setView('review');
+    setReviewStatus('pending');
+    await loadReports('pending');
+  };
+  const reviewReport = async (id, approved) => {
+    try {
+      await api.patch(`/duty/reports/${id}/review`, { approved });
+      toast.success(approved ? '已通过' : '已驳回');
+      loadReports(reviewStatus);
       loadMyDuties();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -127,35 +157,51 @@ export default function MobileDuty() {
       {!view && (
         <>
           <p className="mapply-form-hint" style={{ padding: '0 16px', marginBottom: 8 }}>
-            查看值日排班；履职后交日报，并可替本年级老师申报当天课务。
+            履职后交日报，值日当天替本年级老师申报课务。
           </p>
+          {isReviewer && (
+            <button className="mapply-submit" style={{ margin: '0 0 12px' }} onClick={openReview}>审核值日日报</button>
+          )}
           {myDuties.length === 0 ? (
             <div className="mempty">暂无值日排班</div>
           ) : (
-            myDuties.map((d) => (
-              <div key={d.id} className="mcard" style={{ marginBottom: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <div className="mapply-record-icon" style={{ background: 'var(--type-duty)', color: '#fff' }}>值</div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text)' }}>{d.duty_date}</div>
-                    <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 2 }}>
-                      {d.grade ? `${d.grade} · ` : ''}{d.note || '值日'}
+            myDuties.map((d) => {
+              const isRejected = d.report_id && d.report_status === 'rejected';
+              const isToday = d.duty_date === todayStr;
+              const canApply = isTeacher && isToday;
+              return (
+                <div key={d.id} className="mcard" style={{ marginBottom: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div className="mapply-record-icon" style={{ background: 'var(--type-duty)', color: '#fff' }}>值</div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text)' }}>{d.duty_date}</div>
+                      <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 2 }}>
+                        {d.grade ? `${d.grade} · ` : ''}{d.note || '值日'}
+                      </div>
                     </div>
+                    {d.report_id
+                      ? <span className={`badge ${(DUTY_STATUS[d.report_status] || {}).cls || 'warn'}`}>{(DUTY_STATUS[d.report_status] || {}).label || d.report_status}</span>
+                      : <span className="badge neutral">未交日报</span>}
                   </div>
-                  {d.report_id
-                    ? <span className={`badge ${(DUTY_STATUS[d.report_status] || {}).cls || 'warn'}`}>{(DUTY_STATUS[d.report_status] || {}).label || d.report_status}</span>
-                    : <span className="badge neutral">未交日报</span>}
-                </div>
-                <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-                  {!d.report_id && (
-                    <button className="btn ghost sm" style={{ flex: 1 }} onClick={() => openReport(d)}>交日报</button>
+                  {(d.report_id == null || isRejected || canApply) && (
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                      {d.report_id == null && (
+                        <button className="btn ghost sm" style={{ flex: 1 }} onClick={() => openReport(d)}>交日报</button>
+                      )}
+                      {isRejected && (
+                        <button className="btn warn sm" style={{ flex: 1 }} onClick={() => openReport(d)}>重新交日报</button>
+                      )}
+                      {canApply && (
+                        <button className="btn primary sm" style={{ flex: 1 }} onClick={() => openApply(d)}>申报课务</button>
+                      )}
+                    </div>
                   )}
-                  {isTeacher && (
-                    <button className="btn primary sm" style={{ flex: 1 }} onClick={() => openApply(d)}>申报课务</button>
+                  {isTeacher && !isToday && d.report_id == null && (
+                    <p className="mapply-form-hint" style={{ marginTop: 10, marginBottom: 0 }}>值日当天才能申报课务</p>
                   )}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </>
       )}
@@ -193,7 +239,7 @@ export default function MobileDuty() {
             <div className="mempty">暂无可用课务类型，请联系教务主任在桌面端配置</div>
           ) : (
             <>
-              <p className="mapply-form-hint">替{ctx.grade}老师申报 {applyFor.duty_date} 的课务，一次勾选多位老师提交。</p>
+              <p className="mapply-form-hint">替{ctx.grade}老师申报 {applyFor.duty_date} 的课务。</p>
               <div className="mapply-field">
                 <label>类型</label>
                 <div className="mapply-chips">
@@ -251,6 +297,42 @@ export default function MobileDuty() {
               </div>
               <button className="mapply-submit" onClick={submitApply} disabled={!selectedTeachers.length}>提交申报（{selectedTeachers.length} 人）</button>
             </>
+          )}
+        </div>
+      )}
+
+      {/* ===== 审核值日日报 ===== */}
+      {view === 'review' && (
+        <div className="mcard" style={{ margin: '0 12px' }}>
+          <button className="mapply-back" onClick={back}>‹ 返回</button>
+          <h2 style={{ fontSize: 17, margin: '4px 0 8px' }}>审核值日日报</h2>
+          <div className="mapply-chips" style={{ marginBottom: 12 }}>
+            {[{ key: 'pending', label: '待一审' }, { key: 'grade_approved', label: '待终审' }, { key: 'approved', label: '已通过' }, { key: 'rejected', label: '已驳回' }].map((s) => (
+              <button key={s.key} type="button" className={`mapply-chip ${reviewStatus === s.key ? 'on' : ''}`} onClick={() => { setReviewStatus(s.key); loadReports(s.key); }}>{s.label}</button>
+            ))}
+          </div>
+          {reports.length === 0 ? (
+            <div className="mempty">暂无该状态的日报</div>
+          ) : (
+            reports.map((r) => (
+              <div key={r.id} className="mcard" style={{ marginBottom: 10, padding: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div className="mapply-record-icon" style={{ background: 'var(--type-duty)', color: '#fff' }}>{r.teacher_name?.charAt(0) || '值'}</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 700 }}>{r.teacher_name}</div>
+                    <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>{r.duty_date} · {r.pay_amount} 元</div>
+                  </div>
+                  <span className={`badge ${(DUTY_STATUS[r.status] || {}).cls || 'warn'}`}>{(DUTY_STATUS[r.status] || {}).label || r.status}</span>
+                </div>
+                {r.content && <div style={{ fontSize: 13, marginTop: 8, color: 'var(--text)' }}>{r.content}</div>}
+                {(r.status === 'pending' || r.status === 'grade_approved') && (
+                  <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                    <button className="btn primary sm" style={{ flex: 1 }} onClick={() => reviewReport(r.id, true)}>通过</button>
+                    <button className="btn danger sm" style={{ flex: 1 }} onClick={() => reviewReport(r.id, false)}>驳回</button>
+                  </div>
+                )}
+              </div>
+            ))
           )}
         </div>
       )}

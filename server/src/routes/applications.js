@@ -762,6 +762,12 @@ router.post('/duty-batch', authRequired, roleRequired('教师'), (req, res) => {
   const grade = dutyGradeOf(a, teacherId);
   if (!grade) return res.status(400).json({ ok: false, error: '无法确定值日年级，请先在值日排班里填写年级' });
 
+  // 值日老师只能在值日当天替本年级老师申报（考勤是当天事实，不允许提前补录未来日期）
+  const today = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayStr = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+  if (a.duty_date > todayStr) return res.status(400).json({ ok: false, error: `值日日期 ${a.duty_date} 尚未到来，只能当天申报课务` });
+
   let inserted = 0;
   const errors = [];
   items.forEach((it, idx) => {
@@ -1062,7 +1068,7 @@ router.get('/my-tasks', authRequired, (req, res) => {
   const today = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   const myTeacherId = req.user.teacher_id ?? null;
   const rows = db.prepare(`
-    SELECT id, title, pay_mode, period_type, subject, grade, deadline, chargeable, share_token, assigned_teacher_id, source, status, student_list, lesson_count
+    SELECT id, title, pay_mode, period_type, subject, grade, deadline, chargeable, share_token, assigned_teacher_id, source, status, student_list, lesson_count, review_note
     FROM application_tasks
     WHERE (assigned_teacher_id IS NULL
        OR (assigned_teacher_id IS NOT NULL AND assigned_teacher_id = ?))
@@ -1074,13 +1080,16 @@ router.get('/my-tasks', authRequired, (req, res) => {
     const confirmedCount = t.source === 'teacher'
       ? db.prepare('SELECT COUNT(*) c FROM teacher_custom_confirmations WHERE task_id = ?').get(t.id).c
       : 0;
+    const filledCount = t.source === 'teacher'
+      ? db.prepare('SELECT COUNT(*) c FROM applications WHERE task_id = ?').get(t.id).c
+      : 0;
     return {
       id: t.id, title: t.title, pay_mode: t.pay_mode, period_type: t.period_type,
       subject: t.subject, grade: t.grade, deadline: t.deadline, chargeable: !!t.chargeable,
       share_token: t.share_token, expired,
       assigned_teacher_id: t.assigned_teacher_id, source: t.source,
-      status: t.status, lesson_count: t.lesson_count,
-      student_list: students, confirmed_count: confirmedCount,
+      status: t.status, lesson_count: t.lesson_count, review_note: t.review_note,
+      student_list: students, confirmed_count: confirmedCount, filled_count: filledCount,
       confirm_url: t.source === 'teacher' && t.share_token ? `${publicBase(req)}/confirm/${t.share_token}` : '',
     };
   });
@@ -1215,7 +1224,7 @@ router.post('/teacher-tasks', authRequired, (req, res) => {
 // 老师发起的计划列表（教务审核用：返回全部 teacher source 计划 + 家长确认进度）
 router.get('/teacher-tasks', authRequired, (req, res) => {
   const rows = db.prepare(`
-    SELECT id, title, period_type, subject, status, student_list, lesson_count, share_token, assigned_teacher_id, created_at
+    SELECT id, title, period_type, subject, status, student_list, lesson_count, share_token, assigned_teacher_id, review_note, created_at
     FROM application_tasks
     WHERE source = 'teacher'
     ORDER BY id DESC`).all();
@@ -1241,15 +1250,18 @@ router.post('/teacher-tasks/:id/approve', authRequired, roleRequired(...DIRECTOR
   return res.json({ ok: true, data: { id, share_token: task.share_token, confirm_url: `${publicBase(req)}/confirm/${task.share_token}` } });
 });
 
-// 教务驳回老师发起的计划
+// 教务驳回老师发起的计划（填理由，老师端可见驳回原因）
 router.post('/teacher-tasks/:id/reject', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
   const id = Number(req.params.id);
   const task = db.prepare("SELECT * FROM application_tasks WHERE id = ? AND source = 'teacher'").get(id);
   if (!task) return res.status(404).json({ ok: false, error: '计划不存在' });
   if (task.status !== 'pending') return res.status(400).json({ ok: false, error: '该计划已处理，无法重复驳回' });
 
-  db.prepare("UPDATE application_tasks SET status = 'rejected' WHERE id = ?").run(id);
-  logAudit(req.user.id, 'reject_teacher_custom_task', `application_tasks:${id}`, `驳回老师发起计划（${task.title}）`);
+  const note = String(req.body?.review_note || '').trim();
+  if (!note) return res.status(400).json({ ok: false, error: '请填写驳回理由' });
+
+  db.prepare("UPDATE application_tasks SET status = 'rejected', review_note = ? WHERE id = ?").run(note, id);
+  logAudit(req.user.id, 'reject_teacher_custom_task', `application_tasks:${id}`, `驳回老师发起计划（${task.title}）：${note}`);
   return res.json({ ok: true, data: { id } });
 });
 

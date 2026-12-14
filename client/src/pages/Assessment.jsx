@@ -548,7 +548,7 @@ export default function Assessment() {
       {tab === 'config' && admin && (
         <div className="card">
           <div className="card-head"><h3>考核结构配置（率权重）</h3></div>
-          <p className="muted" style={{ marginTop: 0 }}>考核分 = Σ(各率 × 权重) / Σ权重 ×（满分/100）</p>
+          <p className="muted" style={{ marginTop: 0 }}>考核分 = 各率加权平均</p>
           <div className="form-grid" style={{ maxWidth: 520 }}>
             {RATE_KEYS.map((r) => (
               <div className="field" key={r.key}>

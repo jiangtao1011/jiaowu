@@ -1310,7 +1310,7 @@ export default function Schedules() {
 
         {view === 'makeup' && (
           <>
-            <p className="muted" style={{ marginTop: 0 }}>按套号分组展示，导入时在「套号」填 1/2/3 区分多套轮换。</p>
+            <p className="muted" style={{ marginTop: 0 }}>多套补课课表按「套号」区分轮换</p>
             {renderMakeupGrids()}
           </>
         )}

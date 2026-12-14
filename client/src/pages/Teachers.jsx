@@ -243,7 +243,7 @@ export default function Teachers() {
               <h3>批量导入教师</h3>
               <button className="btn ghost" onClick={() => setShowImport(false)}>关闭</button>
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>上传 .xlsx / .csv 文件，按姓名匹配，已存在的自动跳过。可先下载模板。</p>
+            <p className="muted" style={{ marginTop: 0 }}>上传 .xlsx / .csv，按姓名匹配，已存在的自动跳过</p>
             <div className="toolbar">
               <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => setFile(e.target.files[0])} style={{ width: 'auto' }} />
               <button className="btn primary" onClick={importFile} disabled={!file}>预览</button>

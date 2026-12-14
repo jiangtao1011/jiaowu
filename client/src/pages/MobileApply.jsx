@@ -228,7 +228,6 @@ export default function MobileApply() {
         <>
           <div className="mapply-hero">
             <h1>{notBound ? '管理功能' : '老师好，今天要申报什么课务？'}</h1>
-            <p>{notBound ? '你的账号未绑定教师档案，仅可使用以下管理功能。' : '提交后先由年级组长审核，再由课程中心终审，通过即计酬（答疑/晚自习按次计酬，早自习按课时折算）。'}</p>
           </div>
           <div className="mapply-cards">
             {!notBound && (
@@ -321,7 +320,7 @@ export default function MobileApply() {
         <div className="mapply-form">
           <button className="mapply-back" onClick={() => setMode(null)}>‹ 返回</button>
           <h2>申报答疑</h2>
-          <p className="mapply-form-hint">答疑针对年级，不针对班级。选择年级与日期节数即可。</p>
+          <p className="mapply-form-hint">答疑针对年级，不针对班级。</p>
 
           <div className="mapply-field">
             <label>年级</label>
@@ -405,7 +404,7 @@ export default function MobileApply() {
         <div className="mapply-form">
           <button className="mapply-back" onClick={() => setMode(null)}>‹ 返回</button>
           <h2>申报早自习</h2>
-          <p className="mapply-form-hint">早自习针对年级，不针对具体班级。选择年级、日期与课时数即可。</p>
+          <p className="mapply-form-hint">早自习针对年级，不针对具体班级。</p>
 
           <div className="mapply-field">
             <label>年级</label>
@@ -447,10 +446,7 @@ export default function MobileApply() {
         <div className="mapply-form">
           <button className="mapply-back" onClick={() => { setMode(null); setSelectedTeachers([]); }}>‹ 返回</button>
           <h2>批量申报</h2>
-          <p className="mapply-form-hint">
-            同一类型、同一天，一次勾选多位教师提交。
-            {batchCtx?.managed_grade ? ` 年级已锁定为「${batchCtx.managed_grade}」。` : ''}
-          </p>
+          {batchCtx?.managed_grade && <p className="mapply-form-hint">年级锁定为「{batchCtx.managed_grade}」</p>}
 
           <div className="mapply-field">
             <label>年级</label>
@@ -496,13 +492,12 @@ export default function MobileApply() {
                 <span>{batchPeriodCount}</span>
                 <button type="button" onClick={() => setBatchPeriodCount((n) => Math.min(12, n + 1))}>+</button>
               </div>
-              {isBatchCoefficient && <p className="mapply-form-hint">折算类型按「课时数 × 系数」计酬。</p>}
             </div>
           )}
 
           {!isBatchCoefficient && (
             <div className="mapply-field">
-              <label>班级（选填，晚自习等班级级类型填）</label>
+              <label>班级（选填）</label>
               <select className="mapply-select" value={batchClassId} onChange={(e) => setBatchClassId(e.target.value)}>
                 <option value="">不选（针对年级）</option>
                 {(batchCtx?.classes || []).filter((c) => !batchGrade || c.grade === batchGrade).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -516,7 +511,7 @@ export default function MobileApply() {
               className="mapply-teacher-search"
               value={teacherQuery}
               onChange={(e) => setTeacherQuery(e.target.value)}
-              placeholder="搜索教师姓名，点下面勾选"
+              placeholder="搜索教师姓名"
             />
             <div className="mapply-teacher-bar">
               <button type="button" className="mapply-chip" onClick={() => toggleAllTeachers(visibleBatchTeachers)}>
@@ -559,9 +554,6 @@ export default function MobileApply() {
         <div className="mapply-form">
           <button className="mapply-back" onClick={() => setMode(null)}>‹ 返回</button>
           <h2>{isGradeLeader ? '审核申报' : '终审申报'}</h2>
-          <p className="mapply-form-hint">
-            {isGradeLeader ? '审核本年级教师的申报，通过后交课程中心终审。' : '课程中心终审，通过后即计酬。'}
-          </p>
 
           <div className="mapply-field">
             <label>状态筛选</label>

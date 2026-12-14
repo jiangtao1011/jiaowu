@@ -662,6 +662,7 @@ ensureColumn('parent_custom_requests', 'lesson_count', 'INTEGER NOT NULL DEFAULT
 ensureColumn('application_tasks', 'status', "TEXT NOT NULL DEFAULT 'active'"); // active | pending | approved | confirmed | rejected
 ensureColumn('application_tasks', 'student_list', 'TEXT'); // JSON 学生姓名数组（老师发起一对二/一对多预填）
 ensureColumn('application_tasks', 'lesson_count', 'INTEGER NOT NULL DEFAULT 1'); // 计划上课次数（老师发起时填，审核参考）
+ensureColumn('application_tasks', 'review_note', 'TEXT'); // 驳回理由（老师发起计划被驳回时填写，老师端可见）
 
 // 家长确认记录（老师发起的一对二/一对多，家长点链接确认）
 db.exec(`

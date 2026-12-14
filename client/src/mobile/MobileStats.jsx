@@ -201,7 +201,7 @@ export default function MobileStats() {
       {canGenerate && (
         <div className="mcard">
           <div className="mcard-title">课务生成</div>
-          <p className="muted" style={{ fontSize: 12.5, marginTop: 0 }}>把固定课表按校历展开到「{rangeLabel()}」的具体日期，重复记录自动跳过；改课表/校历后点这里刷新计酬。</p>
+          <p className="muted" style={{ fontSize: 12.5, marginTop: 0 }}>把固定课表展开到「{rangeLabel()}」的具体日期；改课表/校历后点这里刷新。</p>
           <button className="mbtn primary" style={{ width: '100%' }} onClick={generateInstances} disabled={generating}>
             {generating ? '生成中…' : '一键生成上课记录'}
           </button>
@@ -243,7 +243,7 @@ export default function MobileStats() {
               {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
           </div>
-          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>共 {sortedData.length} 位教师（按课酬降序）</div>
+          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>共 {sortedData.length} 位教师</div>
           {sortedData.map((e) => (
             <div key={e.teacher_id} className="mcard">
               <button

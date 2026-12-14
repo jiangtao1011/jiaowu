@@ -550,7 +550,7 @@ export default function Stats() {
               <h3>新建课务更正</h3>
               <button className="btn ghost" onClick={() => setCorrShow(false)}>关闭</button>
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>对「某日某类课务」做补记或扣减 1 节，课酬按类型单价自动计算。</p>
+            <p className="muted" style={{ marginTop: 0 }}>对课务做补记或扣减</p>
             <div className="form-grid">
               <div className="form-row">
                 <label>教师 *</label>
@@ -701,7 +701,7 @@ export default function Stats() {
                   <input value={calForm.note} onChange={(e) => setCalForm({ ...calForm, note: e.target.value })} placeholder="备注（如 中秋放假）" style={{ width: 180 }} />
                   <button className="btn sm" onClick={addCal}>添加</button>
                 </div>
-                <p className="muted" style={{ margin: '0 0 10px' }}>填「单日」只标一天；填「区间」把起始~结束每天批量标记。放假/停课=当天不排课不计酬；补课=当天补某天（填日期或周几 1-7），有「节假补课」多套课表时可再填「用第几套」按套轮换，课酬一律按节假补课标准；调课=整体上某天的课（如周末上星期X的课），课酬按常规课时计酬。选「全校」整校生效，选某年级仅该年级。改完点「生成上课记录」联动。</p>
+                <p className="muted" style={{ margin: '0 0 10px' }}>放假/停课当天不排课不计酬；补课、调课按对应标准计酬。</p>
                 <table>
                   <thead><tr><th>日期</th><th>年级</th><th>类型</th><th>补哪一天</th><th>用第几套</th><th>备注</th><th style={{ width: 90 }}>操作</th></tr></thead>
                   <tbody>
@@ -1023,7 +1023,7 @@ export default function Stats() {
                   <div className="switch-row" style={{ gridColumn: '1 / -1' }}>
                     <div className="switch-info">
                       <div className="switch-info-title">不计班额系数</div>
-                      <div className="switch-info-desc">音乐 / 美术 / 体育 / 中医等只按学科系数折算，不叠加班额系数</div>
+                      <div className="switch-info-desc">音乐 / 美术 / 体育等只按学科系数折算，不叠加班额系数</div>
                     </div>
                     <label className="switch" title={edit.data.no_size ? '点击改为按班额' : '点击改为不计班额'}>
                       <input type="checkbox" checked={!!edit.data.no_size} onChange={(e) => setData('no_size', e.target.checked ? 1 : 0)} />
@@ -1080,10 +1080,10 @@ export default function Stats() {
               <button className="btn ghost" onClick={() => setFinCfgOpen(false)}>关闭</button>
             </div>
 
-            <p className="muted" style={{ marginTop: 0 }}>设置财务审核包导出哪些明细表，以及报表抬头、签字栏默认姓名与口径说明。</p>
+            <p className="muted" style={{ marginTop: 0 }}>设置财务审核包导出的内容</p>
 
             <h4 style={{ margin: '12px 0 6px' }}>明细表开关（审核包内）</h4>
-            <p className="muted" style={{ margin: '0 0 8px' }}>关闭的明细表不会出现在导出包里，汇总表对它的引用置 0。带「固定」标记的表为审核层，不可关闭。</p>
+            <p className="muted" style={{ margin: '0 0 8px' }}>带「固定」标记的表不可关闭。</p>
             <div className="cfg-sheet-list">
               {finCfg.sheets.map((s) => (
                 <div key={s.name} className="cfg-sheet-row">
@@ -1116,7 +1116,7 @@ export default function Stats() {
             <div className="switch-row">
               <div className="switch-info">
                 <div className="switch-info-title">附「口径说明」页</div>
-                <div className="switch-info-desc">财务汇总表导出时附带单价/系数快照说明页（关闭则只出汇总表）</div>
+                <div className="switch-info-desc">导出时附单价/系数快照说明页</div>
               </div>
               <label className="switch" title="点击切换">
                 <input type="checkbox" checked={finCfg.show_notes !== false} onChange={(e) => setFinField('show_notes', e.target.checked)} />

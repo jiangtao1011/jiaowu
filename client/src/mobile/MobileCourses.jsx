@@ -118,7 +118,11 @@ export default function MobileCourses() {
                   <div className="mplan-sub">
                     {(p.student_list || []).join('、')} · {p.lesson_count} 节
                     {p.status === 'approved' || p.status === 'confirmed' ? ` · ${p.confirmed_count}/${(p.student_list || []).length} 已确认` : ''}
+                    {p.status === 'confirmed' && p.filled_count != null ? ` · 已上 ${p.filled_count} 节` : ''}
                   </div>
+                  {p.status === 'rejected' && p.review_note && (
+                    <div className="mplan-sub" style={{ color: 'var(--danger)' }}>驳回原因：{p.review_note}</div>
+                  )}
                   {p.status === 'approved' && p.confirm_url && (
                     <div className="mplan-confirm">
                       {qrMap[p.id] && <img src={qrMap[p.id]} alt="确认二维码" className="mplan-qr" />}

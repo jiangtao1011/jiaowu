@@ -269,6 +269,15 @@ router.get('/my-duties', (req, res) => {
   return res.json({ ok: true, data: rows });
 });
 
+// 删除日报的截图附件（含磁盘文件），用于「被驳回后重交」时清理旧附件。
+function clearReportAttachments(reportId) {
+  const atts = db.prepare('SELECT * FROM duty_report_attachments WHERE report_id = ?').all(reportId);
+  for (const att of atts) {
+    try { fs.unlinkSync(path.join(UPLOAD_DIR, att.stored_path)); } catch { /* 忽略磁盘删除失败 */ }
+  }
+  db.prepare('DELETE FROM duty_report_attachments WHERE report_id = ?').run(reportId);
+}
+
 // ===== 提交日报（值日老师本人，含截图） =====
 router.post('/reports', uploadAttachment.array('attachments', 9), (req, res) => {
   const { assignment_id, content } = req.body || {};
@@ -283,11 +292,25 @@ router.post('/reports', uploadAttachment.array('attachments', 9), (req, res) => 
   // 截图必填（至少一张）
   if (!req.files || req.files.length === 0) return res.status(400).json({ ok: false, error: '请上传日报截图' });
 
-  const info = db.prepare(`
-    INSERT INTO duty_reports (assignment_id, teacher_id, duty_date, content, status, filled_by)
-    VALUES (?,?,?,?, 'pending', ?)`)
-    .run(aid, a.teacher_id, a.duty_date, content || null, req.user.id);
-  const reportId = Number(info.lastInsertRowid);
+  // 被驳回后允许重交：复用被驳回的日报记录（清掉旧附件与驳回痕迹），保证每排班只对应一条日报。
+  const rejected = db.prepare("SELECT id FROM duty_reports WHERE assignment_id = ? AND status = 'rejected'").get(aid);
+  let reportId;
+  if (rejected) {
+    reportId = rejected.id;
+    clearReportAttachments(reportId);
+    db.prepare(`
+      UPDATE duty_reports SET content = ?, status = 'pending', filled_by = ?,
+        grade_reviewed_by = NULL, grade_reviewed_at = NULL, reviewed_by = NULL, reviewed_at = NULL,
+        created_at = datetime('now','localtime')
+      WHERE id = ?`)
+      .run(content || null, req.user.id, reportId);
+  } else {
+    const info = db.prepare(`
+      INSERT INTO duty_reports (assignment_id, teacher_id, duty_date, content, status, filled_by)
+      VALUES (?,?,?,?, 'pending', ?)`)
+      .run(aid, a.teacher_id, a.duty_date, content || null, req.user.id);
+    reportId = Number(info.lastInsertRowid);
+  }
 
   const insAtt = db.prepare('INSERT INTO duty_report_attachments (report_id, filename, stored_path, size) VALUES (?,?,?,?)');
   for (const f of req.files) {
