@@ -88,6 +88,28 @@ function virtualClassIdForGrade(grade) {
   return db.prepare('SELECT id FROM classes WHERE is_virtual = 1 AND grade = ?').get(grade)?.id ?? null;
 }
 
+// ===== 旧私人订制课开关（app_settings key=legacy_custom_enabled） =====
+// 过渡期允许「教务发一对一/一对二/一对多、全体教师自由填」的旧流程与新流程（家长申请/老师发起）并存。
+// value '1' = 启用旧流程；默认关（无记录 / '0'）。
+function legacyCustomEnabled() {
+  const row = db.prepare("SELECT value FROM app_settings WHERE key = 'legacy_custom_enabled'").get();
+  return row?.value === '1';
+}
+
+// 旧私人订制课开关：登录即可读；教务主任/admin 可改。
+router.get('/legacy-custom-config', authRequired, (req, res) => {
+  res.json({ ok: true, data: { enabled: legacyCustomEnabled() } });
+});
+
+router.put('/legacy-custom-config', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const enabled = req.body?.enabled === true;
+  db.prepare(`INSERT INTO app_settings (key, value) VALUES ('legacy_custom_enabled', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now','localtime')`)
+    .run(enabled ? '1' : '0');
+  logAudit(req.user.id, 'update_legacy_custom_config', 'app_settings', `旧私人订制课=${enabled ? '启用' : '停用'}`);
+  res.json({ ok: true, data: { enabled } });
+});
+
 // ===== 自主申报设置（app_settings） =====
 // 读取「自主申报是否显示节数」开关：value 为 '0' 表示隐藏（默认 1 节），否则显示。
 function applyShowPeriodCount() {
@@ -1061,18 +1083,21 @@ router.get('/tasks', authRequired, (req, res) => {
 // - assigned_teacher_id 为空 = 全体可填（教务发的任务）
 // - assigned_teacher_id 非空 = 仅指定老师可填（家长申请生成的专属任务）
 // 老师发起的计划（source=teacher）也在这里返回，带 status/学生名单/确认进度/确认链接，供移动端折叠展示。
-// 已退役：旧的 manual「私人订制:一对一/一对二/一对多」课程不再返回（改走家长申请/老师发起新流程）。
+// 旧的 manual「私人订制:一对一/一对二/一对多」课程受开关 legacyCustomEnabled 控制：停用时不下发（走家长申请/老师发起新流程）。
 router.get('/my-tasks', authRequired, (req, res) => {
   const d = new Date();
   const p = (n) => String(n).padStart(2, '0');
   const today = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   const myTeacherId = req.user.teacher_id ?? null;
+  const legacyClause = legacyCustomEnabled()
+    ? ''
+    : "AND NOT ((source IS NULL OR source = 'manual') AND period_type IN ('一对一','一对二','一对多'))";
   const rows = db.prepare(`
     SELECT id, title, pay_mode, period_type, subject, grade, deadline, chargeable, share_token, assigned_teacher_id, source, status, student_list, lesson_count, review_note
     FROM application_tasks
     WHERE (assigned_teacher_id IS NULL
        OR (assigned_teacher_id IS NOT NULL AND assigned_teacher_id = ?))
-      AND NOT ((source IS NULL OR source = 'manual') AND period_type IN ('一对一','一对二','一对多'))
+      ${legacyClause}
     ORDER BY id`).all(myTeacherId ?? -1);
   const data = rows.map((t) => {
     const expired = t.deadline != null && t.deadline < today;
@@ -1323,10 +1348,10 @@ router.post('/tasks/:taskId/apply', authRequired, uploadAttachment.array('attach
   const task = db.prepare('SELECT * FROM application_tasks WHERE id = ?').get(taskId);
   if (!task) return res.status(404).json({ ok: false, error: '课程不存在' });
 
-  // 退役旧私人订制课：manual 来源的一对一/一对二/一对多不再接受新填报
+  // 旧私人订制课：停用开关时，manual 来源的一对一/一对二/一对多不再接受新填报
   const isLegacyCustom = (task.source == null || task.source === 'manual') && ['一对一', '一对二', '一对多'].includes(task.period_type);
-  if (isLegacyCustom) {
-    return res.status(403).json({ ok: false, error: '该课程已退役，请通过「私人定制」渠道申请（一对一家长申请、一对二/一对多老师发起）' });
+  if (isLegacyCustom && !legacyCustomEnabled()) {
+    return res.status(403).json({ ok: false, error: '该课程已停用，请通过「私人定制」渠道申请（一对一家长申请、一对二/一对多老师发起）' });
   }
 
   const { form_data, period_count, date, class_id, period_no, is_charge } = req.body || {};

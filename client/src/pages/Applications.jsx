@@ -92,6 +92,19 @@ export default function Applications() {
   const [parentFilter, setParentFilter] = useState('pending'); // pending | approved | rejected | all
   const [customSub, setCustomSub] = useState('parent'); // parent(家长申请·一对一) | teacher(老师发起·一对二/一对多)
   const [showLegacyCustom, setShowLegacyCustom] = useState(false); // 旧私人订制课折叠展开
+  const [legacyCustomEnabled, setLegacyCustomEnabled] = useState(false); // 旧私人订制课开关（过渡期并存）
+
+  const loadLegacyCustomConfig = async () => {
+    try { setLegacyCustomEnabled((await api.get('/applications/legacy-custom-config')).data.data.enabled); } catch { /* 默认关 */ }
+  };
+  useEffect(() => { loadLegacyCustomConfig(); }, []);
+  const toggleLegacyCustom = async (next) => {
+    try {
+      await api.put('/applications/legacy-custom-config', { enabled: next });
+      setLegacyCustomEnabled(next);
+      toast.success(next ? '已启用旧私人订制课' : '已停用旧私人订制课');
+    } catch (e) { toast.error(errMsg(e)); }
+  };
 
   const loadParentRequests = async () => {
     try {
@@ -1136,8 +1149,8 @@ export default function Applications() {
                         <tr className="app-date-row" onClick={() => setShowLegacyCustom(!showLegacyCustom)}>
                           <td colSpan={7}>
                             <span className={`app-date-arrow ${showLegacyCustom ? 'open' : ''}`}>▸</span>
-                            <strong className="app-date-label">旧私人订制课（已停用，{legacy.length} 门）</strong>
-                            <span className="hint" style={{ marginLeft: 8 }}>已改走「私人定制」</span>
+                            <strong className="app-date-label">旧私人订制课（{legacyCustomEnabled ? '可用' : '已停用'}，{legacy.length} 门）</strong>
+                            <span className="hint" style={{ marginLeft: 8 }}>{legacyCustomEnabled ? '教师可正常填报' : '已改走「私人定制」，可在「私人定制」标签开启'}</span>
                           </td>
                         </tr>
                       )}
@@ -1177,6 +1190,22 @@ export default function Applications() {
             </div>
             <span className="spacer" />
             <button className="btn sm" onClick={openParentEntry}>家长申请入口二维码</button>
+          </div>
+
+          <div className="card" style={{ padding: '12px 16px' }}>
+            <div className="toolbar" style={{ marginBottom: 0 }}>
+              <div>
+                <strong style={{ fontSize: 14 }}>旧私人订制课（过渡期并存）</strong>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: 12 }}>
+                  教务发「一对一/一对二/一对多」课程、全体教师自由填报的旧流程。开启后老师端可正常填报；关闭则改用上方新流程。
+                </p>
+              </div>
+              <span className="spacer" />
+              <label className="switch" title={legacyCustomEnabled ? '点击关闭' : '点击开启'}>
+                <input type="checkbox" checked={legacyCustomEnabled} onChange={(e) => toggleLegacyCustom(e.target.checked)} />
+                <span className="switch-track"><span className="switch-thumb" /></span>
+              </label>
+            </div>
           </div>
 
           {customSub === 'parent' && (
@@ -1579,7 +1608,7 @@ export default function Applications() {
                       <option value="">请选择</option>
                       {taskForm.pay_mode === '固定折算'
                         ? typeCoefs.map((t) => <option key={t.id} value={t.name}>{t.name}（系数 {t.coefficient}）</option>)
-                        : typePays.filter((t) => !['一对一', '一对二', '一对多'].includes(t.name)).map((t) => <option key={t.id} value={t.name}>{t.name}（{t.pay}元/节）</option>)}
+                        : typePays.filter((t) => legacyCustomEnabled || !['一对一', '一对二', '一对多'].includes(t.name)).map((t) => <option key={t.id} value={t.name}>{t.name}（{t.pay}元/节）</option>)}
                     </select>
                   </div>
                 )}
