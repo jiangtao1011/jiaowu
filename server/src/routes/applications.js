@@ -735,6 +735,7 @@ router.post('/batch', authRequired, roleRequired(...BATCH_ROLES), (req, res) => 
 // ===== 值日老师批量申报（教师角色，替本年级老师记录当天课务） =====
 // 值日老师是考勤执行角色：在被安排值日的当天，替本年级老师批量申报早读/晚自习/晚练/晚晚练。
 // 与 POST /batch 的区别：仅教师角色可用；年级锁定值日排班年级；日期锁定值日当天；类型可配置。
+// 权限：仅「行政值日」老师可做早自习/晚自习等检查申报；「年级值日」老师没有此入口。
 
 // 解析某次值日排班对应的年级：排班年级优先，回退老师任教年级
 function dutyGradeOf(a, teacherId) {
@@ -747,14 +748,25 @@ function dutyGradeOf(a, teacherId) {
   return row?.grade || null;
 }
 
-// 值日老师批量申报上下文：本次值日的年级、日期、本年级教师、行政班、可选类型
+// 全校年级枚举（行政班 grade），供行政值日老师切换检查年级
+function allGrades() {
+  return db.prepare("SELECT DISTINCT grade FROM classes WHERE type = '行政班' AND grade IS NOT NULL AND grade != '' ORDER BY grade")
+    .all().map((r) => r.grade);
+}
+
+// 值日老师批量申报上下文：本次值日的年级、日期、本年级教师、行政班、可选类型。
+// 行政值日老师可传 ?grade= 切换到全校任意年级；年级值日老师无权调用（403）。
 router.get('/duty-batch-context', authRequired, roleRequired('教师'), (req, res) => {
   const teacherId = req.user.teacher_id ?? null;
   if (!teacherId) return res.status(400).json({ ok: false, error: '账号未绑定教师档案，无法值日申报' });
   const dutyId = Number(req.query.duty_id);
   const a = db.prepare('SELECT * FROM duty_assignments WHERE id = ?').get(dutyId);
   if (!a || a.teacher_id !== teacherId) return res.status(404).json({ ok: false, error: '值日排班不存在' });
-  const grade = dutyGradeOf(a, teacherId);
+  if (a.duty_type !== '行政值日') return res.status(403).json({ ok: false, error: '年级值日无早自习/晚自习检查权限' });
+
+  // 行政值日可切换年级：?grade= 优先；否则回退排班年级/任教年级
+  const reqGrade = typeof req.query.grade === 'string' ? req.query.grade : '';
+  const grade = allGrades().includes(reqGrade) ? reqGrade : dutyGradeOf(a, teacherId);
   if (!grade) return res.status(400).json({ ok: false, error: '无法确定值日年级，请先在值日排班里填写年级' });
 
   // 本年级教师：任教该年级（从课表推导）+ 值日老师本人
@@ -768,20 +780,21 @@ router.get('/duty-batch-context', authRequired, roleRequired('教师'), (req, re
     : [];
   const classes = db.prepare("SELECT id, name, grade FROM classes WHERE type = '行政班' AND grade = ? ORDER BY name").all(grade);
   const types = dutyApplyTypes().map((name) => ({ name, kind: isCoefficientType(name) ? 'coef' : 'pay' }));
-  return res.json({ ok: true, data: { duty_date: a.duty_date, grade, teachers, classes, types } });
+  return res.json({ ok: true, data: { duty_date: a.duty_date, grade, grades: allGrades(), teachers, classes, types } });
 });
 
 // 值日老师批量申报提交：items 每条为一个老师的一条课务记录
 router.post('/duty-batch', authRequired, roleRequired('教师'), (req, res) => {
   const teacherId = req.user.teacher_id ?? null;
   if (!teacherId) return res.status(400).json({ ok: false, error: '账号未绑定教师档案，无法值日申报' });
-  const { duty_id, period_type, items } = req.body || {};
+  const { duty_id, period_type, grade: reqGrade, items } = req.body || {};
   if (!dutyApplyTypes().includes(period_type)) return res.status(400).json({ ok: false, error: '值日申报类型无效或未启用' });
   if (!Array.isArray(items) || !items.length) return res.status(400).json({ ok: false, error: '请至少选择一位老师' });
 
   const a = db.prepare('SELECT * FROM duty_assignments WHERE id = ?').get(Number(duty_id));
   if (!a || a.teacher_id !== teacherId) return res.status(404).json({ ok: false, error: '值日排班不存在' });
-  const grade = dutyGradeOf(a, teacherId);
+  if (a.duty_type !== '行政值日') return res.status(403).json({ ok: false, error: '年级值日无早自习/晚自习检查权限' });
+  const grade = allGrades().includes(reqGrade) ? reqGrade : dutyGradeOf(a, teacherId);
   if (!grade) return res.status(400).json({ ok: false, error: '无法确定值日年级，请先在值日排班里填写年级' });
 
   // 值日老师只能在值日当天替本年级老师申报（考勤是当天事实，不允许提前补录未来日期）

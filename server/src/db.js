@@ -663,6 +663,9 @@ ensureColumn('schedule_changes', 'prev_effective_to', 'TEXT');
 ensureColumn('classes', 'is_virtual', 'INTEGER NOT NULL DEFAULT 0');
 // 迁移：notices 增加 target_teacher_ids（定向通知：JSON 教师 id 数组字符串，空=全校广播）
 ensureColumn('notices', 'target_teacher_ids', 'TEXT');
+// 迁移：duty_assignments 增加 duty_type（值日类型：年级值日 / 行政值日）
+// 行政值日老师才有早自习/晚自习等「检查（替人申报课务）」权限；年级值日老师没有。
+ensureColumn('duty_assignments', 'duty_type', "TEXT NOT NULL DEFAULT '年级值日'");
 
 // 迁移：课程申报改造（自定义表单 + 分享填报 + 审核计酬）
 ensureColumn('application_tasks', 'form_schema', 'TEXT');           // JSON 自定义字段定义 [{key,label,type,required,options}]

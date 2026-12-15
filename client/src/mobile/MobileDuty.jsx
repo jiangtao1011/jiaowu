@@ -60,13 +60,14 @@ export default function MobileDuty() {
   const [reviewStatus, setReviewStatus] = useState('pending');
 
   // 批量申报课务
-  const [applyFor, setApplyFor] = useState(null); // { id, duty_date }
-  const [ctx, setCtx] = useState(null); // duty-batch-context { duty_date, grade, teachers, classes, types }
+  const [applyFor, setApplyFor] = useState(null); // { id, duty_date, duty_type }
+  const [ctx, setCtx] = useState(null); // duty-batch-context { duty_date, grade, grades, teachers, classes, types }
   const [applyType, setApplyType] = useState('');
   const [applyClassId, setApplyClassId] = useState('');
   const [applyPeriodCount, setApplyPeriodCount] = useState(1);
   const [selectedTeachers, setSelectedTeachers] = useState([]); // 教师 id 字符串数组
   const [teacherQuery, setTeacherQuery] = useState('');
+  const [applyGrade, setApplyGrade] = useState(''); // 行政值日可切换年级
 
   // 本地今天（YYYY-MM-DD），判断值日是否当天
   const todayStr = (() => {
@@ -213,7 +214,7 @@ export default function MobileDuty() {
   // ===== 批量申报课务 =====
   const openApply = async (d) => {
     setView('apply');
-    setApplyFor({ id: d.id, duty_date: d.duty_date });
+    setApplyFor({ id: d.id, duty_date: d.duty_date, duty_type: d.duty_type });
     setApplyClassId('');
     setApplyPeriodCount(1);
     setSelectedTeachers([]);
@@ -222,7 +223,20 @@ export default function MobileDuty() {
     try {
       const data = (await api.get('/applications/duty-batch-context', { params: { duty_id: d.id } })).data.data;
       setCtx(data);
+      setApplyGrade(data.grade || '');
       setApplyType(data.types?.[0]?.name || '');
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+  // 行政值日切换检查年级
+  const switchApplyGrade = async (g) => {
+    if (!applyFor) return;
+    setApplyGrade(g);
+    setApplyClassId('');
+    setSelectedTeachers([]);
+    setTeacherQuery('');
+    try {
+      const data = (await api.get('/applications/duty-batch-context', { params: { duty_id: applyFor.id, grade: g } })).data.data;
+      setCtx(data);
     } catch (e) { toast.error(errMsg(e)); }
   };
   const toggleTeacher = (id) => {
@@ -247,7 +261,7 @@ export default function MobileDuty() {
         content: null,
       }));
       const res = await api.post('/applications/duty-batch', {
-        duty_id: applyFor.id, period_type: applyType, items,
+        duty_id: applyFor.id, period_type: applyType, grade: applyGrade, items,
       });
       const { inserted, errors } = res.data.data;
       toast.success(`课务申报已提交 ${inserted} 条，待审核${errors.length ? `，${errors.length} 条失败` : ''}`);
@@ -278,7 +292,9 @@ export default function MobileDuty() {
             myDuties.map((d) => {
               const isRejected = d.report_id && d.report_status === 'rejected';
               const isToday = d.duty_date === todayStr;
-              const canApply = isTeacher && isToday;
+              const isAdminDuty = d.duty_type === '行政值日';
+              // 早自习/晚自习检查申报：仅行政值日老师、且值日当天
+              const canApply = isTeacher && isToday && isAdminDuty;
               return (
                 <div key={d.id} className="mcard" style={{ marginBottom: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -286,7 +302,7 @@ export default function MobileDuty() {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text)' }}>{d.duty_date}</div>
                       <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 2 }}>
-                        {d.grade ? `${d.grade} · ` : ''}{d.note || '值日'}
+                        {d.grade ? `${d.grade} · ` : ''}{d.duty_type || '年级值日'}{d.note ? ` · ${d.note}` : ''}
                       </div>
                     </div>
                     {d.report_id
@@ -302,7 +318,7 @@ export default function MobileDuty() {
                         <button className="btn warn sm" style={{ flex: 1 }} onClick={() => openReport(d)}>重新交日报</button>
                       )}
                       {canApply && (
-                        <button className="btn primary sm" style={{ flex: 1 }} onClick={() => openApply(d)}>申报课务</button>
+                        <button className="btn primary sm" style={{ flex: 1 }} onClick={() => openApply(d)}>检查课务</button>
                       )}
                     </div>
                   )}
@@ -311,6 +327,9 @@ export default function MobileDuty() {
                   </div>
                   {isTeacher && !isToday && d.report_id == null && (
                     <p className="mapply-form-hint" style={{ marginTop: 10, marginBottom: 0 }}>值日当天才能申报课务</p>
+                  )}
+                  {isTeacher && isToday && !isAdminDuty && (
+                    <p className="mapply-form-hint" style={{ marginTop: 10, marginBottom: 0 }}>年级值日无早自习/晚自习检查权限，只需交日报。</p>
                   )}
                 </div>
               );
@@ -409,14 +428,22 @@ export default function MobileDuty() {
       {view === 'apply' && applyFor && (
         <div className="mcard" style={{ margin: '0 12px' }}>
           <button className="mapply-back" onClick={back}>‹ 返回</button>
-          <h2 style={{ fontSize: 17, margin: '4px 0 8px' }}>申报当天课务</h2>
+          <h2 style={{ fontSize: 17, margin: '4px 0 8px' }}>检查当天课务</h2>
           {!ctx ? (
             <div className="mempty">加载中…</div>
           ) : ctx.types.length === 0 ? (
             <div className="mempty">暂无可用课务类型，请联系教务主任在桌面端配置</div>
           ) : (
             <>
-              <p className="mapply-form-hint">替{ctx.grade}老师申报 {applyFor.duty_date} 的课务。</p>
+              <p className="mapply-form-hint">替{ctx.grade}老师检查 {applyFor.duty_date} 的课务。</p>
+              {(ctx.grades?.length > 1) && (
+                <div className="mapply-field">
+                  <label>检查年级（行政值日可切换）</label>
+                  <select className="mapply-select" value={applyGrade} onChange={(e) => switchApplyGrade(e.target.value)}>
+                    {ctx.grades.map((g) => <option key={g} value={g}>{g}</option>)}
+                  </select>
+                </div>
+              )}
               <div className="mapply-field">
                 <label>类型</label>
                 <div className="mapply-chips">

@@ -19,6 +19,9 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 
 const DUTY_TYPE = '值日';
 const DEFAULT_DUTY_TIERS = [60, 65, 120, 130, 200, 300];
 
+// 值日类型：行政值日（早自习/晚自习等检查权限） vs 年级值日（仅履职交日报）
+const DUTY_KINDS = ['行政值日', '年级值日'];
+
 // 可安排值日的角色：录入维护（admin/教务主任/教务员）+ 年级组长
 const DUTY_ARRANGE_ROLES = [...CLERK_ROLES, '年级组长'];
 // 可审核日报的角色：admin + 教务主任（终审）+ 年级组长（一审）
@@ -105,9 +108,10 @@ router.get('/assignments', (req, res) => {
 // 临时单次：duty_date 必填，day_of_week 为空。
 // 固定排班：day_of_week + from + to，区间内每个匹配星期几展开成多条。
 router.post('/assignments', roleRequired(...DUTY_ARRANGE_ROLES), (req, res) => {
-  const { teacher_id, grade, duty_date, day_of_week, from, to, pay_amount, note } = req.body || {};
+  const { teacher_id, grade, duty_type, duty_date, day_of_week, from, to, pay_amount, note } = req.body || {};
   const tid = Number(teacher_id);
   const pay = Number(pay_amount);
+  const kind = DUTY_KINDS.includes(duty_type) ? duty_type : '年级值日';
   if (!Number.isInteger(tid) || tid <= 0) return res.status(400).json({ ok: false, error: '请选择值日教师' });
   if (!db.prepare('SELECT id FROM teachers WHERE id = ?').get(tid)) return res.status(400).json({ ok: false, error: '教师不存在' });
   if (!Number.isFinite(pay) || !dutyPayTiers().includes(pay)) return res.status(400).json({ ok: false, error: '值日档位金额无效' });
@@ -133,17 +137,17 @@ router.post('/assignments', roleRequired(...DUTY_ARRANGE_ROLES), (req, res) => {
   }
 
   const ins = db.prepare(`
-    INSERT INTO duty_assignments (teacher_id, grade, duty_date, pay_amount, note, created_by)
-    VALUES (?,?,?,?,?,?)`);
+    INSERT INTO duty_assignments (teacher_id, grade, duty_type, duty_date, pay_amount, note, created_by)
+    VALUES (?,?,?,?,?,?,?)`);
   let inserted = 0;
   for (const d of dates) {
     // 防重复：同教师同日期已存在未删除的排班则跳过
     const dup = db.prepare('SELECT id FROM duty_assignments WHERE teacher_id = ? AND duty_date = ?').get(tid, d);
     if (dup) continue;
-    ins.run(tid, grade || null, d, pay, note || null, req.user.id);
+    ins.run(tid, grade || null, kind, d, pay, note || null, req.user.id);
     inserted++;
   }
-  logAudit(req.user.id, 'arrange_duty', 'duty_assignments', `安排值日 ${dates.length} 天，写入 ${inserted} 条`);
+  logAudit(req.user.id, 'arrange_duty', 'duty_assignments', `安排${kind} ${dates.length} 天，写入 ${inserted} 条`);
   return res.json({ ok: true, data: { inserted, total: dates.length } });
 });
 
@@ -155,6 +159,8 @@ function buildDutyImportRecord(row, teacherByName) {
   const dateRaw = String(keyOf(row, '日期', '值日日期', 'duty_date', 'date') ?? '').trim();
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : null;
   const grade = String(keyOf(row, '年级', 'grade') ?? '').trim() || null;
+  const kindRaw = String(keyOf(row, '值日类型', '类型', 'duty_type') ?? '').trim() || '年级值日';
+  const duty_type = DUTY_KINDS.includes(kindRaw) ? kindRaw : '年级值日';
   const payRaw = Number(keyOf(row, '档位金额', '金额', 'pay_amount', 'pay') ?? '');
   const note = String(keyOf(row, '备注', '内容', 'note') ?? '').trim() || null;
 
@@ -163,17 +169,17 @@ function buildDutyImportRecord(row, teacherByName) {
   if (!teacherId) return { ok: false, reason: `教师「${teacherName}」不存在` };
   if (!date) return { ok: false, reason: '日期格式应为 YYYY-MM-DD' };
   if (!Number.isFinite(payRaw) || !dutyPayTiers().includes(payRaw)) return { ok: false, reason: `档位金额无效（可选：${dutyPayTiers().join('、')}）` };
-  return { ok: true, record: { teacher_id: teacherId, grade, duty_date: date, pay_amount: payRaw, note } };
+  return { ok: true, record: { teacher_id: teacherId, grade, duty_type, duty_date: date, pay_amount: payRaw, note } };
 }
 
 // 下载值日导入模板
 router.get('/assignments/import-template', roleRequired(...DUTY_ARRANGE_ROLES), (req, res) => {
   downloadTemplate(
     res,
-    ['教师', '日期', '年级', '档位金额', '备注'],
-    [['张三', '2026-12-01', '高一', '120', '值日看班']],
+    ['教师', '日期', '年级', '值日类型', '档位金额', '备注'],
+    [['张三', '2026-12-01', '高一', '行政值日', '120', '值日看班']],
     '值日排班导入模板.xlsx',
-    [{ name: '填写说明', rows: [['值日临时排班批量导入说明：'], ['· 教师：教师姓名（须已录入系统）。'], ['· 日期：YYYY-MM-DD 格式。'], ['· 年级：可选，用于挂年级虚班计酬。'], [`· 档位金额：可选 ${dutyPayTiers().join('、')} 元。`], ['· 备注：可选。']] }]
+    [{ name: '填写说明', rows: [['值日临时排班批量导入说明：'], ['· 教师：教师姓名（须已录入系统）。'], ['· 日期：YYYY-MM-DD 格式。'], ['· 年级：可选，用于挂年级虚班计酬。'], ['· 值日类型：行政值日（有早自习/晚自习检查权限）或 年级值日（仅履职交日报）。'], [`· 档位金额：可选 ${dutyPayTiers().join('、')} 元。`], ['· 备注：可选。']] }]
   );
 });
 
@@ -190,7 +196,7 @@ router.post('/assignments/import/preview', roleRequired(...DUTY_ARRANGE_ROLES), 
 
   const teachers = db.prepare('SELECT id, name FROM teachers').all();
   const teacherByName = Object.fromEntries(teachers.map((t) => [t.name, t.id]));
-  const columns = ['教师', '日期', '年级', '档位金额', '备注'];
+  const columns = ['教师', '日期', '年级', '值日类型', '档位金额', '备注'];
   const draftRows = [];
   const summary = { total: rows.length, ok: 0, duplicate: 0, error: 0 };
 
@@ -226,7 +232,7 @@ router.post('/assignments/import/confirm', roleRequired(...DUTY_ARRANGE_ROLES), 
   const selected = new Set(Array.isArray(row_ids) ? row_ids.map(Number) : []);
   let inserted = 0;
   const errors = [];
-  const ins = db.prepare('INSERT INTO duty_assignments (teacher_id, grade, duty_date, pay_amount, note, created_by) VALUES (?,?,?,?,?,?)');
+  const ins = db.prepare('INSERT INTO duty_assignments (teacher_id, grade, duty_type, duty_date, pay_amount, note, created_by) VALUES (?,?,?,?,?,?,?)');
 
   for (const r of draft.payload.rows) {
     if (r.status !== 'ok' || !selected.has(r.row_id)) continue;
@@ -234,7 +240,7 @@ router.post('/assignments/import/confirm', roleRequired(...DUTY_ARRANGE_ROLES), 
     // 二次防重复（预览后可能已有新排班）
     const dup = db.prepare('SELECT id FROM duty_assignments WHERE teacher_id = ? AND duty_date = ?').get(rec.teacher_id, rec.duty_date);
     if (dup) { errors.push(`第 ${r.line} 行：该教师该日期已有排班`); continue; }
-    ins.run(rec.teacher_id, rec.grade, rec.duty_date, rec.pay_amount, rec.note, req.user.id);
+    ins.run(rec.teacher_id, rec.grade, rec.duty_type, rec.duty_date, rec.pay_amount, rec.note, req.user.id);
     inserted++;
   }
 

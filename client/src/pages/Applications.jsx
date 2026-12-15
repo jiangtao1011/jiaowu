@@ -177,7 +177,7 @@ export default function Applications() {
   const [dutyTiers, setDutyTiers] = useState([]);            // 值日档位金额
   const [dutyAssignments, setDutyAssignments] = useState([]); // 排班列表
   const [dutyReports, setDutyReports] = useState([]);         // 日报列表
-  const [dutyForm, setDutyForm] = useState({ teacher_id: '', grade: '', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' }); // once | fixed
+  const [dutyForm, setDutyForm] = useState({ teacher_id: '', grade: '', duty_type: '年级值日', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' }); // once | fixed
   const [dutyReportStatus, setDutyReportStatus] = useState(''); // 日报筛选状态
   const [dutyReviewOpen, setDutyReviewOpen] = useState(false); // 值日日报审核弹窗
   const [dutyImportFile, setDutyImportFile] = useState(null); // 值日批量导入文件
@@ -243,6 +243,7 @@ export default function Applications() {
     const payload = {
       teacher_id: Number(f.teacher_id),
       grade: f.grade || null,
+      duty_type: f.duty_type || '年级值日',
       pay_amount: Number(f.pay_amount),
       note: f.note || null,
     };
@@ -251,7 +252,7 @@ export default function Applications() {
     try {
       const r = await api.post('/duty/assignments', payload);
       toast.success(`已安排值日 ${r.data.data.inserted} 天`);
-      setDutyForm({ teacher_id: '', grade: '', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' });
+      setDutyForm({ teacher_id: '', grade: '', duty_type: '年级值日', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' });
       loadDuty();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -1340,6 +1341,12 @@ export default function Applications() {
                   {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
+              <div><label>值日类型 *</label>
+                <select value={dutyForm.duty_type} onChange={(e) => setDutyForm({ ...dutyForm, duty_type: e.target.value })}>
+                  <option value="年级值日">年级值日</option>
+                  <option value="行政值日">行政值日</option>
+                </select>
+              </div>
               <div><label>年级</label>
                 <select value={dutyForm.grade} onChange={(e) => setDutyForm({ ...dutyForm, grade: e.target.value })}>
                   <option value="">请选择（可选）</option>
@@ -1434,12 +1441,13 @@ export default function Applications() {
               <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>暂无值日排班，用上方表单或批量导入安排</p>
             ) : (
               <table>
-                <thead><tr><th>教师</th><th>年级</th><th>日期</th><th>档位</th><th>日报</th><th></th></tr></thead>
+                <thead><tr><th>教师</th><th>年级</th><th>值日类型</th><th>日期</th><th>档位</th><th>日报</th><th></th></tr></thead>
                 <tbody>
                   {dutyAssignments.map((a) => (
                     <tr key={a.id}>
                       <td className="strong">{a.teacher_name}</td>
                       <td>{a.grade || '-'}</td>
+                      <td><span className={`badge ${a.duty_type === '行政值日' ? 'primary' : 'neutral'}`}>{a.duty_type || '年级值日'}</span></td>
                       <td className="num">{a.duty_date}</td>
                       <td className="num">{a.pay_amount} 元</td>
                       <td>{a.report_id
