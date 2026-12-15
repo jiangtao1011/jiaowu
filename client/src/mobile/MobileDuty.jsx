@@ -134,7 +134,7 @@ export default function MobileDuty() {
   };
   const openNotes = async (d) => {
     setView('notes');
-    setNoteFor({ id: d.id, duty_date: d.duty_date, grade: d.grade, note: d.note });
+    setNoteFor({ id: d.id, duty_date: d.duty_date, duty_type: d.duty_type, note: d.note });
     await loadNotes(d.id);
   };
   const openNoteEdit = (n) => {
@@ -292,7 +292,7 @@ export default function MobileDuty() {
             myDuties.map((d) => {
               const isRejected = d.report_id && d.report_status === 'rejected';
               const isToday = d.duty_date === todayStr;
-              const isAdminDuty = d.duty_type === '行政值日';
+              const isAdminDuty = d.duty_type === '行政';
               // 早自习/晚自习检查申报：仅行政值日老师、且值日当天
               const canApply = isTeacher && isToday && isAdminDuty;
               return (
@@ -302,7 +302,7 @@ export default function MobileDuty() {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text)' }}>{d.duty_date}</div>
                       <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 2 }}>
-                        {d.grade ? `${d.grade} · ` : ''}{d.duty_type || '年级值日'}{d.note ? ` · ${d.note}` : ''}
+                        {d.duty_type || '行政'}{d.note ? ` · ${d.note}` : ''}
                       </div>
                     </div>
                     {d.report_id

@@ -667,6 +667,28 @@ ensureColumn('notices', 'target_teacher_ids', 'TEXT');
 // 行政值日老师才有早自习/晚自习等「检查（替人申报课务）」权限；年级值日老师没有。
 ensureColumn('duty_assignments', 'duty_type', "TEXT NOT NULL DEFAULT '年级值日'");
 
+// 迁移（2026-12-15）：值日类型重构——duty_type 取值统一为「行政 / 高一 / 高二 / 高三」。
+// 「行政」= 行政值日（有早自习/晚自习检查权限）；「高一/高二/高三」= 对应年级值日（仅履职交日报）。
+// 年级信息从 duty_type 反推，废弃 duty_assignments.grade 字段。
+// 幂等迁移规则：grade 存在 → 该年级；旧「行政值日」→「行政」；旧「年级值日」无 grade → 回退该老师任教的第一个年级，取不到 →「行政」。
+{
+  db.prepare(`
+    UPDATE duty_assignments
+    SET duty_type = CASE
+      WHEN grade IS NOT NULL AND grade != '' THEN grade
+      WHEN duty_type = '行政值日' THEN '行政'
+      WHEN duty_type = '年级值日' THEN COALESCE(
+        (SELECT c.grade FROM schedules s JOIN classes c ON c.id = s.class_id
+         WHERE s.teacher_id = duty_assignments.teacher_id AND c.grade IS NOT NULL AND c.grade != ''
+         ORDER BY c.grade LIMIT 1),
+        '行政'
+      )
+      ELSE duty_type
+    END
+    WHERE duty_type IN ('行政值日', '年级值日')
+  `).run();
+}
+
 // 迁移：课程申报改造（自定义表单 + 分享填报 + 审核计酬）
 ensureColumn('application_tasks', 'form_schema', 'TEXT');           // JSON 自定义字段定义 [{key,label,type,required,options}]
 ensureColumn('application_tasks', 'pay_mode', "TEXT NOT NULL DEFAULT '按次计酬'"); // 按次计酬 | 折算

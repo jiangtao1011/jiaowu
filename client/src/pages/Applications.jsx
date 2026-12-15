@@ -177,7 +177,8 @@ export default function Applications() {
   const [dutyTiers, setDutyTiers] = useState([]);            // 值日档位金额
   const [dutyAssignments, setDutyAssignments] = useState([]); // 排班列表
   const [dutyReports, setDutyReports] = useState([]);         // 日报列表
-  const [dutyForm, setDutyForm] = useState({ teacher_id: '', grade: '', duty_type: '年级值日', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' }); // once | fixed
+  const [dutyForm, setDutyForm] = useState({ teacher_id: '', duty_type: '行政', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' }); // once | fixed
+  const [dutyEdit, setDutyEdit] = useState(null); // 编辑中的排班 { id, teacher_id, duty_type, pay_amount, note }
   const [dutyReportStatus, setDutyReportStatus] = useState(''); // 日报筛选状态
   const [dutyReviewOpen, setDutyReviewOpen] = useState(false); // 值日日报审核弹窗
   const [dutyImportFile, setDutyImportFile] = useState(null); // 值日批量导入文件
@@ -242,8 +243,7 @@ export default function Applications() {
     if (f.mode === 'fixed' && (!f.day_of_week || !f.from || !f.to)) return toast.error('固定排班需填星期 + 起止日期');
     const payload = {
       teacher_id: Number(f.teacher_id),
-      grade: f.grade || null,
-      duty_type: f.duty_type || '年级值日',
+      duty_type: f.duty_type || '行政',
       pay_amount: Number(f.pay_amount),
       note: f.note || null,
     };
@@ -252,13 +252,32 @@ export default function Applications() {
     try {
       const r = await api.post('/duty/assignments', payload);
       toast.success(`已安排值日 ${r.data.data.inserted} 天`);
-      setDutyForm({ teacher_id: '', grade: '', duty_type: '年级值日', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' });
+      setDutyForm({ teacher_id: '', duty_type: '行政', duty_date: '', day_of_week: '', from: '', to: '', pay_amount: '', note: '', mode: 'once' });
       loadDuty();
     } catch (e) { toast.error(errMsg(e)); }
   };
   const deleteDutyAssignment = async (id) => {
     if (!(await toast.confirm('确定删除该值日排班？', { danger: true }))) return;
     try { await api.delete(`/duty/assignments/${id}`); toast.success('已删除'); loadDuty(); } catch (e) { toast.error(errMsg(e)); }
+  };
+  // 打开值日编辑弹窗
+  const openDutyEdit = (a) => {
+    setDutyEdit({ id: a.id, teacher_id: a.teacher_id, duty_type: a.duty_type || '行政', pay_amount: a.pay_amount, note: a.note || '' });
+  };
+  // 保存值日编辑（改类型 / 代换老师 / 改档位 / 备注）
+  const saveDutyEdit = async () => {
+    if (!dutyEdit) return;
+    try {
+      await api.patch(`/duty/assignments/${dutyEdit.id}`, {
+        duty_type: dutyEdit.duty_type,
+        teacher_id: Number(dutyEdit.teacher_id),
+        pay_amount: Number(dutyEdit.pay_amount),
+        note: dutyEdit.note,
+      });
+      toast.success('值日已更新');
+      setDutyEdit(null);
+      loadDuty();
+    } catch (e) { toast.error(errMsg(e)); }
   };
   const reviewDutyReport = async (id, approved) => {
     try { await api.patch(`/duty/reports/${id}/review`, { approved }); toast.success(approved ? '已通过' : '已驳回'); loadDuty(); } catch (e) { toast.error(errMsg(e)); }
@@ -1343,14 +1362,10 @@ export default function Applications() {
               </div>
               <div><label>值日类型 *</label>
                 <select value={dutyForm.duty_type} onChange={(e) => setDutyForm({ ...dutyForm, duty_type: e.target.value })}>
-                  <option value="年级值日">年级值日</option>
-                  <option value="行政值日">行政值日</option>
-                </select>
-              </div>
-              <div><label>年级</label>
-                <select value={dutyForm.grade} onChange={(e) => setDutyForm({ ...dutyForm, grade: e.target.value })}>
-                  <option value="">请选择（可选）</option>
-                  {grades.map((g) => <option key={g} value={g}>{g}</option>)}
+                  <option value="行政">行政</option>
+                  <option value="高一">高一</option>
+                  <option value="高二">高二</option>
+                  <option value="高三">高三</option>
                 </select>
               </div>
               <div><label>档位金额 *</label>
@@ -1441,26 +1456,67 @@ export default function Applications() {
               <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>暂无值日排班，用上方表单或批量导入安排</p>
             ) : (
               <table>
-                <thead><tr><th>教师</th><th>年级</th><th>值日类型</th><th>日期</th><th>档位</th><th>日报</th><th></th></tr></thead>
+                <thead><tr><th>教师</th><th>值日类型</th><th>日期</th><th>档位</th><th>日报</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
                 <tbody>
                   {dutyAssignments.map((a) => (
                     <tr key={a.id}>
                       <td className="strong">{a.teacher_name}</td>
-                      <td>{a.grade || '-'}</td>
-                      <td><span className={`badge ${a.duty_type === '行政值日' ? 'primary' : 'neutral'}`}>{a.duty_type || '年级值日'}</span></td>
+                      <td><span className={`badge ${a.duty_type === '行政' ? 'primary' : 'neutral'}`}>{a.duty_type || '行政'}</span></td>
                       <td className="num">{a.duty_date}</td>
                       <td className="num">{a.pay_amount} 元</td>
                       <td>{a.report_id
                         ? <span className={`badge ${(DUTY_STATUS[a.report_status] || {}).cls || 'warn'}`}>{(DUTY_STATUS[a.report_status] || {}).label || a.report_status}</span>
                         : <span className="badge neutral">未交日报</span>}
                       </td>
-                      <td style={{ textAlign: 'right' }}>{!a.report_id && <button className="btn sm danger" onClick={() => deleteDutyAssignment(a.id)}>删除</button>}</td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                        <button className="btn xs ghost" onClick={() => openDutyEdit(a)}>编辑</button>
+                        {!a.report_id && <button className="btn xs danger" onClick={() => deleteDutyAssignment(a.id)}>删除</button>}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             )}
           </div>
+
+          {/* 值日编辑弹窗：改类型 / 代换老师 / 改档位 / 备注 */}
+          {dutyEdit && (
+            <div className="modal-overlay" onClick={() => setDutyEdit(null)}>
+              <div className="modal" onClick={(e) => e.stopPropagation()}>
+                <div className="modal-head">
+                  <h3>编辑值日排班</h3>
+                  <button className="btn ghost sm" onClick={() => setDutyEdit(null)}>关闭</button>
+                </div>
+                <div className="form-grid">
+                  <div><label>值日教师（代换）*</label>
+                    <select value={dutyEdit.teacher_id} onChange={(e) => setDutyEdit({ ...dutyEdit, teacher_id: e.target.value })}>
+                      {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                    </select>
+                  </div>
+                  <div><label>值日类型 *</label>
+                    <select value={dutyEdit.duty_type} onChange={(e) => setDutyEdit({ ...dutyEdit, duty_type: e.target.value })}>
+                      <option value="行政">行政</option>
+                      <option value="高一">高一</option>
+                      <option value="高二">高二</option>
+                      <option value="高三">高三</option>
+                    </select>
+                  </div>
+                  <div><label>档位金额 *</label>
+                    <select value={dutyEdit.pay_amount} onChange={(e) => setDutyEdit({ ...dutyEdit, pay_amount: e.target.value })}>
+                      {dutyTiers.map((t) => <option key={t} value={t}>{t} 元</option>)}
+                    </select>
+                  </div>
+                  <div><label>备注（选填）</label>
+                    <input value={dutyEdit.note} onChange={(e) => setDutyEdit({ ...dutyEdit, note: e.target.value })} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
+                  <button className="btn" onClick={() => setDutyEdit(null)}>取消</button>
+                  <button className="btn primary" onClick={saveDutyEdit}>保存</button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 值日日报审核：入口按钮，点击弹出审核窗 */}
           <div className="card">

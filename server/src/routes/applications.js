@@ -737,15 +737,22 @@ router.post('/batch', authRequired, roleRequired(...BATCH_ROLES), (req, res) => 
 // 与 POST /batch 的区别：仅教师角色可用；年级锁定值日排班年级；日期锁定值日当天；类型可配置。
 // 权限：仅「行政值日」老师可做早自习/晚自习等检查申报；「年级值日」老师没有此入口。
 
-// 解析某次值日排班对应的年级：排班年级优先，回退老师任教年级
+// 解析某次值日排班对应的年级：值日类型为「高一/高二/高三」→ 该年级；行政 → 回退老师任教年级
 function dutyGradeOf(a, teacherId) {
-  if (a.grade) return a.grade;
+  const t = String(a?.duty_type ?? '').trim();
+  if (['高一', '高二', '高三'].includes(t)) return t;
+  // 行政值日：无固定年级，回退老师任教年级（仅作默认，行政值日可切全校）
   const row = db.prepare(`
     SELECT DISTINCT c.grade FROM schedules s
     JOIN classes c ON c.id = s.class_id
     WHERE s.teacher_id = ? AND c.grade IS NOT NULL AND c.grade != ''
     ORDER BY c.grade LIMIT 1`).get(teacherId);
   return row?.grade || null;
+}
+
+// 值日类型是否「行政值日」（有检查权限）
+function isAdminDutyType(t) {
+  return String(t ?? '').trim() === '行政';
 }
 
 // 全校年级枚举（行政班 grade），供行政值日老师切换检查年级
@@ -762,7 +769,7 @@ router.get('/duty-batch-context', authRequired, roleRequired('教师'), (req, re
   const dutyId = Number(req.query.duty_id);
   const a = db.prepare('SELECT * FROM duty_assignments WHERE id = ?').get(dutyId);
   if (!a || a.teacher_id !== teacherId) return res.status(404).json({ ok: false, error: '值日排班不存在' });
-  if (a.duty_type !== '行政值日') return res.status(403).json({ ok: false, error: '年级值日无早自习/晚自习检查权限' });
+  if (!isAdminDutyType(a.duty_type)) return res.status(403).json({ ok: false, error: '年级值日无早自习/晚自习检查权限' });
 
   // 行政值日可切换年级：?grade= 优先；否则回退排班年级/任教年级
   const reqGrade = typeof req.query.grade === 'string' ? req.query.grade : '';
@@ -793,7 +800,7 @@ router.post('/duty-batch', authRequired, roleRequired('教师'), (req, res) => {
 
   const a = db.prepare('SELECT * FROM duty_assignments WHERE id = ?').get(Number(duty_id));
   if (!a || a.teacher_id !== teacherId) return res.status(404).json({ ok: false, error: '值日排班不存在' });
-  if (a.duty_type !== '行政值日') return res.status(403).json({ ok: false, error: '年级值日无早自习/晚自习检查权限' });
+  if (!isAdminDutyType(a.duty_type)) return res.status(403).json({ ok: false, error: '年级值日无早自习/晚自习检查权限' });
   const grade = allGrades().includes(reqGrade) ? reqGrade : dutyGradeOf(a, teacherId);
   if (!grade) return res.status(400).json({ ok: false, error: '无法确定值日年级，请先在值日排班里填写年级' });
 
