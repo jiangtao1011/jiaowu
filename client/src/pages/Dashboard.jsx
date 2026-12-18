@@ -260,7 +260,7 @@ export default function Dashboard() {
             : (
               <div className="type-board">
                 <div className="type-total">
-                  <div className="type-total-num">{typeTotal}</div>
+                  <div className="type-total-num">{Math.round(typeTotal)}</div>
                   <div className="type-total-label">本区间总节数</div>
                 </div>
                 <div className="type-bars">
