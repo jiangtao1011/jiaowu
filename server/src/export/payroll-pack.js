@@ -39,6 +39,22 @@ function utcDate(dateStr) {
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d));
 }
+// 构造「该日期的某时刻」UTC Date（dateStr=yyyy-mm-dd，timeStr=HH:MM，缺失视为 00:00），
+// 用 UTC 拼装避免 exceljs 序列化时受本地时区偏移影响。
+function utcDateTime(dateStr, timeStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  let h = 0, min = 0;
+  const t = /^(\d{1,2}):(\d{2})$/.exec(String(timeStr ?? '').trim());
+  if (t) { h = Number(t[1]); min = Number(t[2]); }
+  return new Date(Date.UTC(y, m - 1, d, h, min));
+}
+// HH:MM → 分钟数（当天内，结束须晚于开始；任一无效或结束不晚于开始返回 null）
+function minutesBetween(startTime, endTime) {
+  const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t ?? '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  const s = toMin(startTime), e = toMin(endTime);
+  if (s == null || e == null || e <= s) return null;
+  return e - s;
+}
 
 // 12 财务汇总表列：由系统字典 + 本期数据动态生成，不再写死 45 列。
 // 列顺序：序号, 姓名, 正课(节数/折算), 折算类型(节数/折算课时), 按次计酬类型(节数/金额), 非规时段(节数/金额), 折算合计, 课酬合计, 备注。
@@ -969,7 +985,7 @@ function fillSheet07(wb, { rows, ctx }) {
   return { lastRow }; // 明细区最后一行（供 10 表更新 SUMIF 引用范围）
 }
 
-// ===== 08 私人定制：A~I 明细区逐条（A教师 B类型 D人数 E开始时间 H学科 I补贴）+ K~L 按教师汇总区 =====
+// ===== 08 私人定制：A~I 明细区逐条（A教师 B类型 C学生 D人数 E开始时间 F结束时间 G时长 H学科 I补贴）+ K~L 按教师汇总区 =====
 function fillSheet08(wb, { rows, ctx }) {
   const ws = wb.getWorksheet('08_私人定制');
   const recs = rows.filter((r) => !r.cancelled && (r.period_type === '一对一' || r.period_type === '一对二')).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
@@ -989,12 +1005,24 @@ function fillSheet08(wb, { rows, ctx }) {
         }
       } catch { /* 解析失败留空 */ }
     }
+    // 起止时间：优先 applications.form_data.start_time / end_time（HH:MM，按次计酬必填）
+    let startTime = '', endTime = '';
+    if (r.form_data) {
+      try {
+        const fd = typeof r.form_data === 'string' ? JSON.parse(r.form_data) : r.form_data;
+        startTime = String(fd?.start_time ?? '').trim();
+        endTime = String(fd?.end_time ?? '').trim();
+      } catch { /* 解析失败留空 */ }
+    }
     ws.getCell(rowIdx, 1).value = r.teacher_name; // A 授课教师
     ws.getCell(rowIdx, 2).value = r.period_type;  // B 课程类型
     ws.getCell(rowIdx, 3).value = studentName;    // C 学生姓名
     ws.getCell(rowIdx, 4).value = r.unit_count ?? 1; // D 学生人数(用课时数近似)
-    ws.getCell(rowIdx, 5).value = utcDate(r.date); // E 开始时间
-    ws.getCell(rowIdx, 5).numFmt = 'yyyy-mm-dd';
+    ws.getCell(rowIdx, 5).value = utcDateTime(r.date, startTime); // E 开始时间
+    ws.getCell(rowIdx, 5).numFmt = 'yyyy-mm-dd hh:mm';
+    ws.getCell(rowIdx, 6).value = utcDateTime(r.date, endTime);   // F 结束时间
+    ws.getCell(rowIdx, 6).numFmt = 'yyyy-mm-dd hh:mm';
+    ws.getCell(rowIdx, 7).value = minutesBetween(startTime, endTime); // G 课程时长/min（无有效起止时间留空）
     ws.getCell(rowIdx, 8).value = r.subject || ''; // H 学科
     ws.getCell(rowIdx, 9).value = round2(pay);    // I 补贴
   }
