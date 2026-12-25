@@ -164,7 +164,7 @@ export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDa
   fillSheet00(wb, { fromDate, toDate, term, userName, cfg });
   fillSheet01(wb, { teachers, teacherInfo, rows, ctx });
   fillSheet02(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate });
-  const s03 = off.has('03_早午晚') ? null : fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap });
+  const s03 = off.has('03_早午晚') ? null : fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate });
   const s04 = off.has('04_坐班答疑') ? null : fillSheet04(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap });
   const s06 = off.has('06_周末补课') ? null : fillSheet06(wb, { rows, teachers, teacherInfo });
   const s05 = off.has('05_值日') ? null : fillSheet05(wb, { rows, teachers, teacherInfo, fromDate, toDate });
@@ -172,7 +172,7 @@ export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDa
   if (!off.has('08_私人定制')) fillSheet08(wb, { rows, ctx });
   const compSummary = off.has('09_竞赛培优') ? null : fillSheet09(wb, { rows, ctx, rowMap });
   fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off });
-  fillSheet11(wb, { teachers, s03, s04, s05, s06, off });
+  fillSheet11(wb, { teachers, s03, s04, s05, s06, off, ctx });
   const sumRes = fillSheet12(wb, { teachers, fin, rows, ctx, cfg });
   fillSheet13(wb, { allRows, ctx });
   fillSheet14(wb, { allRows, teachers, fin, sumTotRow: sumRes.totalRow, payColLetter: sumRes.payColLetter });
@@ -450,7 +450,7 @@ function fillSheet02(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate })
 //      有记录打点（unit_count 累计），汇总列 DN~EA 由公式自动求和。
 //      早读=早自习，晚读=晚练，晚晚读=晚晚练，午练=午练（计酬类型但按次）。
 //      动态扩列：区间超 28 天时，在日期区末尾按 4 列一组插入差额组，摘要列整体右移并重写全部汇总公式。 =====
-function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, rowMap }) {
+function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate }) {
   const ws = wb.getWorksheet('03_早午晚');
   const days = dateRange(fromDate, toDate);
   const PER_DAY = 4; // 早读/午练/晚读/晚晚读
@@ -524,6 +524,9 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
     dot.set(key, (dot.get(key) || 0) + (r.unit_count ?? 1));
   }
 
+  // 午练计酬口径：命中「折算字典」= 系数折算（节数×系数出折算课时、不计钱）；否则按「按次计酬」处理（单价×节数出金额）。
+  const wulianIsCoef = ctx.periodTypeCoefs.has('午练');
+
   // 3) 填教师行（姓名 A/B/C + DM，打点区，参数列，汇总公式）
   for (let i = 0; i < teachers.length; i++) {
     const rowIdx = 5 + i;
@@ -546,7 +549,10 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
 
     // 参数列（扩列后右移 delta）
     ws.getCell(rowIdx, SUM.zaoduHours + delta).value = ctx.periodTypeCoefs.get('早自习') ?? 0.5; // 早读课时数
-    ws.getCell(rowIdx, SUM.wulianCount + delta + 1).value = 0;                                   // 午练课时数（不计课时）
+    // 午练：按次计酬出「单价」，折算型出「系数」；DR 列语义随口径切换，DS 列公式两种口径相同（DQ×DR）。
+    ws.getCell(rowIdx, SUM.wulianCount + delta + 1).value = wulianIsCoef
+      ? (ctx.periodTypeCoefs.get('午练') ?? 0)
+      : (ctx.periodTypePays.get('午练') ?? 0);
     ws.getCell(rowIdx, SUM.wanlianPay + delta).value = ctx.periodTypePays.get('晚练') ?? 0;      // 晚练单价
     ws.getCell(rowIdx, SUM.wanwanPay + delta).value = ctx.periodTypePays.get('晚晚练') ?? 0;     // 晚晚练单价
 
@@ -564,10 +570,12 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
     ws.getCell(rowIdx, SUM.zaoduCount + delta + 2).value = { formula: `${colName(SUM.zaoduCount + delta)}${rowIdx}*${colName(SUM.zaoduHours + delta)}${rowIdx}` };
     // DQ 午练节数 = 逐日午练打点之和
     ws.getCell(rowIdx, SUM.wulianCount + delta).value = { formula: sumOf('wulian') };
-    // DS 午练合计 = DQ×DR
+    // DS 午练合计 = DQ×DR（按次计酬=金额；折算型=折算课时，数值都是节数×率）
     ws.getCell(rowIdx, SUM.wulianCount + delta + 2).value = { formula: `${colName(SUM.wulianCount + delta)}${rowIdx}*${colName(SUM.wulianCount + delta + 1)}${rowIdx}` };
-    // DT 总课时 = DP+DS
-    ws.getCell(rowIdx, SUM.totalHours + delta).value = { formula: `SUM(${colName(SUM.zaoduCount + delta + 2)}${rowIdx},${colName(SUM.wulianCount + delta + 2)}${rowIdx})` };
+    // DT 总课时 = 早读折算课时 +（午练仅当折算型时并入折算课时；按次计酬时午练只出金额、不占课时）
+    ws.getCell(rowIdx, SUM.totalHours + delta).value = wulianIsCoef
+      ? { formula: `SUM(${colName(SUM.zaoduCount + delta + 2)}${rowIdx},${colName(SUM.wulianCount + delta + 2)}${rowIdx})` }
+      : { formula: `${colName(SUM.zaoduCount + delta + 2)}${rowIdx}` };
     // DU 晚练次数 = 逐日晚读打点之和
     ws.getCell(rowIdx, SUM.wanlianCount + delta).value = { formula: sumOf('wanlian') };
     // DW 晚练合计 = DU×DV
@@ -576,9 +584,10 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
     ws.getCell(rowIdx, SUM.wanwanCount + delta).value = { formula: sumOf('wanwan') };
     // DZ 晚晚练合计 = DX×DY
     ws.getCell(rowIdx, SUM.wanwanCount + delta + 2).value = { formula: `${colName(SUM.wanwanCount + delta)}${rowIdx}*${colName(SUM.wanwanPay + delta)}${rowIdx}` };
-    // EA 总金额 = 晚练(DW) + 晚晚练(DZ) + 午练金额(DQ×午练单价)。模板原公式漏了午练，这里覆盖补上。
-    const noonRow = rowMap.get('午练'); // 15 表「午练」行号（运行时定位，去硬编码）
-    ws.getCell(rowIdx, SUM.totalAmount + delta).value = { formula: `SUM(${colName(SUM.wanlianCount + delta + 2)}${rowIdx},${colName(SUM.wanwanCount + delta + 2)}${rowIdx},${colName(SUM.wulianCount + delta)}${rowIdx}*'15_口径参数'!$C$${noonRow})` };
+    // EA 总金额 = 晚练(DW) + 晚晚练(DZ) +（午练仅按次计酬时并入金额 DS；折算型午练不计钱、不并入总金额）
+    ws.getCell(rowIdx, SUM.totalAmount + delta).value = wulianIsCoef
+      ? { formula: `SUM(${colName(SUM.wanlianCount + delta + 2)}${rowIdx},${colName(SUM.wanwanCount + delta + 2)}${rowIdx})` }
+      : { formula: `SUM(${colName(SUM.wanlianCount + delta + 2)}${rowIdx},${colName(SUM.wanwanCount + delta + 2)}${rowIdx},${colName(SUM.wulianCount + delta + 2)}${rowIdx})` };
   }
 
   // 4) 重做摘要列 R1 合并（扩列后右移 delta）：仅扩列时旧合并已解除，需在右移后位置重新合并
@@ -588,8 +597,11 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
       ws.mergeCells(1, base + D, 1, base + D + 2);
     }
   }
-  // 早读/午练/晚练/晚晚练的 R2 表头已随单元格右移，无需重写；仅补「总金额/元(含午练)」名实
-  ws.getCell(1, SUM.totalAmount + D).value = '总金额/元(含午练)';
+  // 早读/午练/晚练/晚晚练的 R2 表头已随单元格右移，仅「午练」两列表头需随口径切换：
+  // 按次计酬 → 补贴金额/合计金额（与晚练同构）；折算型 → 课时数/合计（与早读同构，出折算课时不计钱）。
+  ws.getCell(2, SUM.wulianCount + D + 1).value = wulianIsCoef ? '课时数' : '补贴金额';
+  ws.getCell(2, SUM.wulianCount + D + 2).value = wulianIsCoef ? '合计' : '合计金额/元';
+  ws.getCell(1, SUM.totalAmount + D).value = '总金额/元';
 
   // 5) 清空超出实际教师数的预置数据行（模板预置 R5~R61 = 57 行）
   const lastDataRow = 4 + teachers.length; // 最后数据行 = R(4+n)
@@ -601,7 +613,7 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
       ws.getCell(r, 3).value = null;   // C 学科
       ws.getCell(r, SUM.name + D).value = null;          // 姓名
       ws.getCell(r, SUM.zaoduHours + D).value = null;    // 早读课时数
-      ws.getCell(r, SUM.wulianCount + D + 1).value = null; // 午练课时数
+      ws.getCell(r, SUM.wulianCount + D + 1).value = null; // 午练补贴金额
       ws.getCell(r, SUM.wanlianPay + D).value = null;    // 晚练单价
       ws.getCell(r, SUM.wanwanPay + D).value = null;     // 晚晚练单价
       ws.getCell(r, SUM.totalAmount + D).value = null;   // 总金额
@@ -610,6 +622,8 @@ function fillSheet03(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate, r
 
   // 6) 合计行：扩行后随之下移，位置 = 数据区之后一行（模板固定 R62，扩行后自动 +extra）
   const SUMROW = 5 + Math.max(teachers.length, TPL_ROWS);
+  ws.getCell(SUMROW, SUM.wulianCount + D + 1).value = '合计';
+  ws.getCell(SUMROW, SUM.wulianCount + D + 2).value = { formula: `SUM(${colName(SUM.wulianCount + D + 2)}5:${colName(SUM.wulianCount + D + 2)}${lastDataRow})` };
   ws.getCell(SUMROW, SUM.wanlianPay + D).value = '合计';
   ws.getCell(SUMROW, SUM.wanlianCount + D + 2).value = { formula: `SUM(${colName(SUM.wanlianCount + D + 2)}5:${colName(SUM.wanlianCount + D + 2)}${lastDataRow})` };
   ws.getCell(SUMROW, SUM.wanwanPay + D).value = '合计';
@@ -1159,6 +1173,10 @@ function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off
   const START = 3; // 数据区 R3 起
   const TPL_CAPACITY = 66; // 模板预置 66 行（R3~R68），合计行 R69
   writeRows(ws, START, 'A', teachers.map((e) => [e.teacher_name]));
+  // F 列名随午练口径：折算型午练并入折算课时（早读午练课时）；按次计酬午练只出金额、不计课时（早读课时）。
+  const wulianIsCoef = ctx.periodTypeCoefs.has('午练');
+  ws.getCell(1, 6).value = wulianIsCoef ? '早读午练课时' : '早读课时';
+  ws.getCell(2, 6).value = wulianIsCoef ? '早读午练课时' : '早读课时';
 
   // 每周起始周一（自然周）——分段边界
   const mondayOf = (dateStr) => {
@@ -1244,14 +1262,17 @@ function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off
     tot.getCell(col).value = { formula: `SUM(${col}${START}:${col}${lastDataRow})` };
   }
 }
-function fillSheet11(wb, { teachers, s03, s04, s05, s06, off }) {
+function fillSheet11(wb, { teachers, s03, s04, s05, s06, off, ctx }) {
   const ws = wb.getWorksheet('11_金额汇总');
   const START = 2; // 数据区 R2 起
   const TPL_CAPACITY = 66; // 模板预置 66 行（R2~R67），合计行 R68
   writeRows(ws, START, 'A', teachers.map((e) => [e.teacher_name]));
-  // B 列名：EA 金额实际含「午练 + 晚练 + 晚晚练」，模板列名只写了晚练+晚晚练，名实不符，这里修正
-  ws.getCell(1, 2).value = '午练+晚练+晚晚练补贴';
-  ws.getCell(2, 12).value = 'B ← 03_早午晚 EA 列（午练 + 晚练 + 晚晚练金额）';
+  // B 列名随午练口径：按次计酬含「午练+晚练+晚晚练」；折算型午练不计钱、EA 列只含「晚练+晚晚练」。
+  const wulianIsCoef = ctx.periodTypeCoefs.has('午练');
+  ws.getCell(1, 2).value = wulianIsCoef ? '晚练+晚晚练补贴' : '午练+晚练+晚晚练补贴';
+  ws.getCell(2, 12).value = wulianIsCoef
+    ? 'B ← 03_早午晚 EA 列（晚练 + 晚晚练金额）'
+    : 'B ← 03_早午晚 EA 列（午练 + 晚练 + 晚晚练金额）';
 
   // 跨表 SUMIF 引用列随 03/04/05/06 扩列而右移，不能用模板写死的 DT/EA/AF/AN，改用各表返回的新列号
   const dtCol = s03?.totalAmountCol ?? 'EA'; // 03 总金额列
