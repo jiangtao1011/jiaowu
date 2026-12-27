@@ -171,7 +171,7 @@ export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDa
   const jkLastRow = off.has('07_监考课时') ? 0 : fillSheet07(wb, { rows, ctx }).lastRow; // 07 明细区最后一行（含合计）
   if (!off.has('08_私人定制')) fillSheet08(wb, { rows, ctx });
   const compSummary = off.has('09_竞赛培优') ? null : fillSheet09(wb, { rows, ctx, rowMap });
-  fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off });
+  fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off, fromDate, toDate });
   fillSheet11(wb, { teachers, s03, s04, s05, s06, off, ctx });
   const sumRes = fillSheet12(wb, { teachers, fin, rows, ctx, cfg });
   fillSheet13(wb, { allRows, ctx });
@@ -1166,9 +1166,83 @@ function fillSheet09(wb, { rows, ctx, rowMap }) {
   return { coachesLastRow: 1 + coaches.length };
 }
 
+// ===== 备课量自动计算（月备课工作量） =====
+// 依据（教务口径）：
+//   1. 月备课工作量 = max(0, (周备课数 × N − 扣减基数) × 折算比例)，其中周备课数 × N = 周期内打折课次总和 S。
+//   2. 课次 = 同一老师同日期同节次同学科（同步教多个平行班计 1 课次）；打折：班额 ≤ 小班门槛 → ×(班额/满班基准)，否则 ×1；
+//      同一课次涉及 k 个班时，每班权重 1/k。
+//   3. 分年级分别计算（各年级各自 max(0,…)）。
+//   4. N = 上课周数 = (周期内工作日数 − 该年级停课/放假天数) ÷ 5；周日补课不计入备课数、也不计入 N。
+// 参数（满班基准/小班门槛/扣减基数/折算比例）从 app_settings 读，缺省用括号默认值。
+function prepSetting(key, fallback) {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);
+  const n = Number(row?.value);
+  return Number.isFinite(n) ? n : fallback;
+}
+function computePrepWorkload(rows, ctx, fromDate, toDate) {
+  const FULL_CLASS = prepSetting('prep_full_class_size', 21); // 满班基准
+  const SMALL = prepSetting('prep_small_class', 10);          // 小班门槛
+  const DEDUCT = prepSetting('prep_deduct_base', 22);         // 扣减基数
+  const RATIO = prepSetting('prep_ratio', 0.5);               // 折算比例
+
+  // 校历停课/放假：grade 空=全校，其余=仅该年级
+  const offByGrade = new Map(); // grade -> Set<date>
+  for (const c of db.prepare("SELECT date, grade FROM school_calendar WHERE date >= ? AND date <= ? AND type IN ('停课','放假')").all(fromDate, toDate)) {
+    const g = c.grade || '';
+    if (!offByGrade.has(g)) offByGrade.set(g, new Set());
+    offByGrade.get(g).add(c.date);
+  }
+  // 周期内工作日（周一~周五）
+  const workdays = dateRange(fromDate, toDate).filter((d) => { const w = dowOf(d); return w >= 1 && w <= 5; });
+  const workdayCount = workdays.length;
+
+  // teacher_id -> Map<grade, Map<课次key, classIds[]>>
+  const byTeacher = new Map();
+  for (const r of rows) {
+    if (r.cancelled || r.period_type !== '正课' || r.term !== '常规' || !r.class_grade) continue;
+    if (!byTeacher.has(r.teacher_id)) byTeacher.set(r.teacher_id, new Map());
+    const gmap = byTeacher.get(r.teacher_id);
+    if (!gmap.has(r.class_grade)) gmap.set(r.class_grade, new Map());
+    const lessons = gmap.get(r.class_grade);
+    const key = `${r.date}|${r.period_no}|${r.subject || ''}`;
+    if (!lessons.has(key)) lessons.set(key, []);
+    lessons.get(key).push(r.class_id);
+  }
+
+  // 计算结果：teacher_id -> { weeklyPrep, perGrade: Map<grade, {weekly, monthly}> }
+  const result = new Map();
+  for (const [tid, gmap] of byTeacher) {
+    const perGrade = new Map();
+    let weeklySum = 0;
+    for (const [grade, lessons] of gmap) {
+      let S = 0; // 周期内打折课次总和
+      for (const [, classIds] of lessons) {
+        const k = classIds.length;
+        let w = 0;
+        for (const cid of classIds) {
+          const size = ctx.effSize(cid);
+          w += (1 / k) * (size <= SMALL ? size / FULL_CLASS : 1);
+        }
+        S += w;
+      }
+      const off = new Set();
+      for (const g of ['', grade]) if (offByGrade.has(g)) offByGrade.get(g).forEach((d) => off.add(d));
+      let offCount = 0;
+      for (const d of workdays) if (off.has(d)) offCount++;
+      const N = (workdayCount - offCount) / 5;
+      const weekly = N > 0 ? S / N : 0;
+      const monthly = Math.max(0, (S - DEDUCT) * RATIO);
+      perGrade.set(grade, { weekly, monthly });
+      weeklySum += weekly;
+    }
+    result.set(tid, { weeklyPrep: weeklySum, perGrade });
+  }
+  return result;
+}
+
 // ===== 10 课时汇总：B~E=统计周期按自然周（周一~周日）拆分的常规正课折算课时（不含节假补课），
-//      F=早读午练 G=竞赛 H=监考，L 合计自动 =====
-function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off }) {
+//      F=早读午练 G=竞赛 H=监考，J=备课数 K~=分年级月备课量，课时合计自动 =====
+function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off, fromDate, toDate }) {
   const ws = wb.getWorksheet('10_课时汇总');
   const START = 3; // 数据区 R3 起
   const TPL_CAPACITY = 66; // 模板预置 66 行（R3~R68），合计行 R69
@@ -1177,6 +1251,38 @@ function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off
   const wulianIsCoef = ctx.periodTypeCoefs.has('午练');
   ws.getCell(1, 6).value = wulianIsCoef ? '早读午练课时' : '早读课时';
   ws.getCell(2, 6).value = wulianIsCoef ? '早读午练课时' : '早读课时';
+
+  // ===== 备课量：J=周备课数，K 起按年级分列月备课工作量 =====
+  const prep = computePrepWorkload(rows, ctx, fromDate, toDate);
+  const gradeOrder = ['高一', '高二', '高三'];
+  const gradeCols = gradeOrder.map((g, i) => ({ grade: g, col: 11 + i })); // K(11), L(12), M(13)
+  const totalCol = 11 + gradeOrder.length; // 课时合计列 = 14
+
+  // 解除模板表头合并：J1:K1（备课量横跨 J/K）→ 释放 K；L1:L2（课时合计纵向）→ 释放 L 的 R2。
+  try { ws.unMergeCells('J1:K1'); } catch {}
+  try { ws.unMergeCells('L1:L2'); } catch {}
+  // 先记住模板「课时合计」(L=12) 的表头样式，供右移后的总列复用
+  const totalHead1 = ws.getCell(1, 12);
+  const totalHead2 = ws.getCell(2, 12);
+  ws.getCell(1, 10).value = '备课量';
+  ws.getCell(2, 10).value = '周备课数';
+  gradeCols.forEach(({ grade, col }) => {
+    ws.getCell(1, col).value = '备课量';
+    ws.getCell(2, col).value = `月备课量·${grade}`;
+    cloneStyle(ws.getCell(2, 11), ws.getCell(2, col));
+    cloneStyle(ws.getCell(1, 11), ws.getCell(1, col));
+  });
+  ws.getCell(1, totalCol).value = '课时合计';
+  ws.getCell(2, totalCol).value = '课时合计';
+  cloneStyle(totalHead1, ws.getCell(1, totalCol));
+  cloneStyle(totalHead2, ws.getCell(2, totalCol));
+  // 「课时合计」列纵向合并 R1:R2，与模板 L1:L2 一致
+  ws.mergeCells(1, totalCol, 2, totalCol);
+  // 新增的两列（M 高三、N 课时合计）数据区补边框/填充（模板无这两列）
+  for (let r = START; r <= START + teachers.length - 1; r++) {
+    cloneStyle(ws.getCell(r, 11), ws.getCell(r, 13));
+    cloneStyle(ws.getCell(r, 12), ws.getCell(r, 14));
+  }
 
   // 每周起始周一（自然周）——分段边界
   const mondayOf = (dateStr) => {
@@ -1244,6 +1350,16 @@ function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off
     } else {
       ws.getCell(rowIdx, 8).value = { formula: `SUMIF('07_监考课时'!$F$2:$F$${jkLastRow},${JSON.stringify(name)},'07_监考课时'!$J$2:$J$${jkLastRow})` };
     }
+
+    // 备课量：J=周备课数（各年级 weekly 之和），K~ 分年级月备课量
+    const pr = prep.get(e.teacher_id);
+    ws.getCell(rowIdx, 10).value = pr ? round2(pr.weeklyPrep) : 0;
+    gradeCols.forEach(({ grade, col }) => {
+      const pg = pr?.perGrade.get(grade);
+      ws.getCell(rowIdx, col).value = pg ? round2(pg.monthly) : null;
+    });
+    // 课时合计 = 分段折算课时(B~I) + 分年级月备课量(K~M)；备课数(J)不计入课时合计。
+    ws.getCell(rowIdx, totalCol).value = { formula: `SUM(B${rowIdx}:I${rowIdx},K${rowIdx}:M${rowIdx})` };
   }
 
   // 溢出合并时，把第 4 段表头改为「分段4及以后」提示财务该段含多周
@@ -1253,12 +1369,13 @@ function fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off
 
   // 清空超出实际教师数的预置数据行（R(3+n) ~ R68）
   const lastDataRow = START + teachers.length - 1;
-  clearRange(ws, lastDataRow + 1, 'A', START + TPL_CAPACITY - 1, 'L');
+  clearRange(ws, lastDataRow + 1, 'A', START + TPL_CAPACITY - 1, 'N');
 
-  // 合计行 R69 引用范围收缩到实际数据行
+  // 合计行 R69 引用范围收缩到实际数据行；备课量列也求和
   const totRow = START + TPL_CAPACITY; // R69
   const tot = ws.getRow(totRow);
-  for (const col of ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L']) {
+  const totCols = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', ...gradeCols.map((g) => colName(g.col)), colName(totalCol)];
+  for (const col of totCols) {
     tot.getCell(col).value = { formula: `SUM(${col}${START}:${col}${lastDataRow})` };
   }
 }
@@ -1492,11 +1609,16 @@ function fillSheet15(wb, { ctx }) {
   for (const [type, gmap] of ctx.periodTypeGradePays.entries()) {
     for (const [grade, pay] of gmap.entries()) assigns.set(`${type}@${grade}`, pay);
   }
+  // 备课量参数：满班基准/小班门槛/扣减基数/折算比例（与 computePrepWorkload 同源，保证 15 表与计算一致）
+  assigns.set('满班基准', prepSetting('prep_full_class_size', 21));
+  assigns.set('小班门槛', prepSetting('prep_small_class', 10));
+  assigns.set('扣减基数', prepSetting('prep_deduct_base', 22));
+  assigns.set('折算比例', prepSetting('prep_ratio', 0.5));
 
   // 写值：已有行覆盖 C 列；缺失行追加（A=类别、B=项目名、C=取值）
   const insRow = (name, val) => {
     const r = ws.rowCount + 1;
-    ws.getCell(r, 1).value = '按次计酬/折算'; // 类别（通用占位）
+    ws.getCell(r, 1).value = '备课工作量'; // 类别
     ws.getCell(r, 2).value = name;
     ws.getCell(r, 3).value = val;
     rowMap.set(name, r);
@@ -1507,6 +1629,9 @@ function fillSheet15(wb, { ctx }) {
     if (r) ws.getCell(r, 3).value = val;
     else insRow(name, val);
   }
+  // 清理模板残留的「备课倍数」（旧公式写死 3，现 N=动态上课周数，已不引用；置空并标注）
+  const oldMult = rowMap.get('备课倍数');
+  if (oldMult) ws.getCell(oldMult, 3).value = null;
 
   return rowMap;
 }

@@ -11,9 +11,7 @@ router.use(authRequired);
 
 const CAL_TYPES = ['上课', '放假', '停课', '补课', '调课'];
 
-// 四舍五入到 1 位小数（次数/节数累加用，避免 0.6+0.7=1.2999999999999998 浮点尾数）
-const round1 = (v) => Math.round((Number(v) || 0) * 10) / 10;
-// 四舍五入到 2 位小数（金额/折算课时用）
+// 四舍五入到 2 位小数（金额/折算课时/次数累加共用；按次计酬次数可到 2 位小数，如 0.33、1.11）
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
 // 本地日期 YYYY-MM-DD
@@ -564,33 +562,33 @@ export function buildFinancial(rows, ctx) {
 
     if (r.manual_pay != null && r.manual_pay !== '') {
       // 手工课酬：单独分组，不计折算
-      e.manualCounts[r.period_type] = round1((e.manualCounts[r.period_type] || 0) + unit);
+      e.manualCounts[r.period_type] = round2((e.manualCounts[r.period_type] || 0) + unit);
       e.manualPays[r.period_type] = round2((e.manualPays[r.period_type] || 0) + pay);
     } else if (ctx.periodTypeCoefs.has(r.period_type)) {
-      e.coefCounts[r.period_type] = round1((e.coefCounts[r.period_type] || 0) + unit);
+      e.coefCounts[r.period_type] = round2((e.coefCounts[r.period_type] || 0) + unit);
       e.coefWeighted[r.period_type] = round2((e.coefWeighted[r.period_type] || 0) + weighted);
     } else if (ctx.periodTypePays.has(r.period_type)) {
-      e.typeCounts[r.period_type] = round1((e.typeCounts[r.period_type] || 0) + unit);
+      e.typeCounts[r.period_type] = round2((e.typeCounts[r.period_type] || 0) + unit);
       e.typePays[r.period_type] = round2((e.typePays[r.period_type] || 0) + pay);
     } else if (r.term !== '常规') {
-      e.termCounts[r.term] = round1((e.termCounts[r.term] || 0) + unit);
+      e.termCounts[r.term] = round2((e.termCounts[r.term] || 0) + unit);
       e.termPays[r.term] = round2((e.termPays[r.term] || 0) + pay);
     } else {
-      e.core_count = round1(e.core_count + unit); e.core_weighted = round2(e.core_weighted + weighted);
+      e.core_count = round2(e.core_count + unit); e.core_weighted = round2(e.core_weighted + weighted);
     }
   }
 
   const list = [...teachers.values()].sort((a, b) => a.teacher_name.localeCompare(b.teacher_name, 'zh'));
   const sum = (fn) => list.reduce((s, e) => s + (fn(e) || 0), 0);
   const totals = {
-    core_count: round1(sum((e) => e.core_count)), core_weighted: round2(sum((e) => e.core_weighted)),
-    coefCounts: Object.fromEntries(coefColumns.map((t) => [t, round1(sum((e) => e.coefCounts[t]))])),
+    core_count: round2(sum((e) => e.core_count)), core_weighted: round2(sum((e) => e.core_weighted)),
+    coefCounts: Object.fromEntries(coefColumns.map((t) => [t, round2(sum((e) => e.coefCounts[t]))])),
     coefWeighted: Object.fromEntries(coefColumns.map((t) => [t, round2(sum((e) => e.coefWeighted[t]))])),
-    typeCounts: Object.fromEntries(typeColumns.map((t) => [t, round1(sum((e) => e.typeCounts[t]))])),
+    typeCounts: Object.fromEntries(typeColumns.map((t) => [t, round2(sum((e) => e.typeCounts[t]))])),
     typePays: Object.fromEntries(typeColumns.map((t) => [t, round2(sum((e) => e.typePays[t]))])),
-    termCounts: Object.fromEntries(termColumns.map((t) => [t, round1(sum((e) => e.termCounts[t]))])),
+    termCounts: Object.fromEntries(termColumns.map((t) => [t, round2(sum((e) => e.termCounts[t]))])),
     termPays: Object.fromEntries(termColumns.map((t) => [t, round2(sum((e) => e.termPays[t]))])),
-    manualCounts: Object.fromEntries(manualColumns.map((t) => [t, round1(sum((e) => e.manualCounts[t]))])),
+    manualCounts: Object.fromEntries(manualColumns.map((t) => [t, round2(sum((e) => e.manualCounts[t]))])),
     manualPays: Object.fromEntries(manualColumns.map((t) => [t, round2(sum((e) => e.manualPays[t]))])),
     weighted_total: round2(sum((e) => e.weighted_total)),
     pay_total: round2(sum((e) => e.pay_total)),
@@ -624,12 +622,12 @@ router.get('/summary', (req, res) => {
     const e = map.get(r.teacher_id);
     // 节假补课正课单独成列（按课酬标准计酬），与周一至周五正课（按系数折算）分开展示
     const col = r.term === '节假补课' ? '节假补课' : r.period_type;
-    e[col] = round1((e[col] || 0) + unit);
-    e.total = round1(e.total + unit);
+    e[col] = round2((e[col] || 0) + unit);
+    e.total = round2(e.total + unit);
     e.weighted_total += weighted;
     e.pay_total += pay;
     if (!e.terms[r.term]) e.terms[r.term] = { count: 0, weighted: 0 };
-    e.terms[r.term].count = round1(e.terms[r.term].count + unit);
+    e.terms[r.term].count = round2(e.terms[r.term].count + unit);
     e.terms[r.term].weighted += weighted;
   }
 
