@@ -319,6 +319,19 @@ function findDuplicate({ teacher_id, period_type, date, day_of_week, period_no, 
   return db.prepare(sql).get(...params) ?? null;
 }
 
+// 跨类型冲突：同一教师 + 同一天 + 同一年级，答疑（年级级）与晚自习（班级级）不能并存。
+// 两者同时出现意味着同一晚上的课务被重复计酬（答疑 150、晚自习 180）。只对「按日」记录判重（固定排班无日期）。
+// period_type 传本记录类型，命中「答疑/晚自习」时查对方类型是否已存在；返回冲突记录或 null。
+function findCrossConflict({ teacher_id, period_type, date, grade, excludeId }) {
+  if (!teacher_id || !date || !grade) return null;
+  const other = period_type === '答疑' ? '晚自习' : period_type === '晚自习' ? '答疑' : null;
+  if (!other) return null;
+  const conds = ["teacher_id = ?", "period_type = ?", "date = ?", "grade = ?", "status IN ('pending','grade_approved','approved')"];
+  const params = [teacher_id, other, date, grade];
+  if (excludeId) { conds.push('id != ?'); params.push(excludeId); }
+  return db.prepare(`SELECT * FROM qna_lessons WHERE ${conds.join(' AND ')} ORDER BY id LIMIT 1`).get(...params) ?? null;
+}
+
 // 插入一条待审核的课时申报（校验类型 + 防重复 + 写库），返回 { id } 或抛错。
 // 供单条填报 POST / 与批量申报 POST /batch 共用。
 // opts: { grade, subject, teacher_id, class_id, day_of_week, period_no, content, date, period_count, period_type }
@@ -356,6 +369,11 @@ function insertQnaPending(opts, filledBy, gradeRange) {
   if (dup) {
     const where = date ? `日期 ${date}` : `周${day_of_week} 第${period_no}节`;
     throw new Error(`已存在重复申报（${dup.status === 'approved' ? '已通过' : '待审核'}）：${pt} ${grade}${resolvedClassId ? ' ' : ''}${where}`);
+  }
+  // 跨类型冲突：同一教师同一天同年级，答疑与晚自习互斥（重复计酬）。晚自习自动改为答疑计酬的兜底在存量修复脚本里。
+  const cross = findCrossConflict({ teacher_id, period_type: pt, date: date || null, grade });
+  if (cross) {
+    throw new Error(`与 ${date} 的${cross.period_type}重复计酬（${cross.status === 'approved' ? '已通过' : '待审核'}）：同一老师同一天同年级不能同时申报答疑和晚自习`);
   }
 
   const info = db
@@ -548,6 +566,11 @@ function buildQnaRecord(row, ctx) {
   if (dup) {
     const where = date ? `日期 ${date}` : `周${dow} 第${periodNo}节`;
     return { ok: false, reason: `与现有申报重复（${dup.status === 'approved' ? '已通过' : '待审核'}）：${periodType} ${grade} ${where}`, duplicate: true };
+  }
+  // 跨类型冲突：同一教师同一天同年级，答疑与晚自习互斥
+  const cross = findCrossConflict({ teacher_id: teacherId, period_type: periodType, date, grade });
+  if (cross) {
+    return { ok: false, reason: `与 ${date} 的${cross.period_type}重复计酬（${cross.status === 'approved' ? '已通过' : '待审核'}）：同一老师同一天同年级不能同时申报答疑和晚自习`, duplicate: true };
   }
 
   return {
@@ -985,6 +1008,11 @@ router.patch('/:id', authRequired, (req, res) => {
   if (dup) {
     const where = newDate ? `日期 ${newDate}` : `周${newDow} 第${newPeriodNo}节`;
     return res.status(409).json({ ok: false, error: `修改后会与现有申报重复（${dup.status === 'approved' ? '已通过' : '待审核'}）：${newType} ${newGrade} ${where}` });
+  }
+  // 跨类型冲突：同一教师同一天同年级，答疑与晚自习互斥
+  const cross = findCrossConflict({ teacher_id: newTeacherId, period_type: newType, date: newDate, grade: newGrade, excludeId: id });
+  if (cross) {
+    return res.status(409).json({ ok: false, error: `修改后会与 ${newDate} 的${cross.period_type}重复计酬（${cross.status === 'approved' ? '已通过' : '待审核'}）：同一老师同一天同年级不能同时申报答疑和晚自习` });
   }
 
   const upd = db.prepare(`

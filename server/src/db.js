@@ -1150,4 +1150,32 @@ CREATE TABLE IF NOT EXISTS import_drafts (
 CREATE INDEX IF NOT EXISTS idx_import_drafts_expires ON import_drafts(expires_at);
 `);
 
+// 迁移（2026-12）：清理存量「答疑 + 晚自习」同日同年级冲突。
+// 规则：同一老师同一天同年级同时申报答疑和晚自习属重复计酬；保留答疑，删除晚自习（只留一条）。
+// 删除晚自习（qna_lessons）及其已生成的上课记录（lesson_instances），避免同一晚课务重复计酬。
+// 幂等：只处理「活跃」（非 rejected/withdrawn）且确有答疑同存冲突的晚自习记录。
+{
+  // 逐条找冲突晚自习：同 teacher_id + date + grade，存在活跃答疑记录
+  const conflicts = db.prepare(`
+    SELECT e.id AS evening_id
+    FROM qna_lessons e
+    JOIN qna_lessons q
+      ON q.teacher_id = e.teacher_id AND q.date = e.date AND q.grade = e.grade
+     AND q.period_type = '答疑' AND q.id != e.id
+     AND q.status IN ('pending','grade_approved','approved')
+    WHERE e.period_type = '晚自习' AND e.date IS NOT NULL
+      AND e.status IN ('pending','grade_approved','approved')
+    ORDER BY e.id`).all();
+
+  const delQna = db.prepare('DELETE FROM qna_lessons WHERE id = ?');
+  const delInst = db.prepare("DELETE FROM lesson_instances WHERE source = 'qna' AND source_id = ?");
+  let changed = 0;
+  for (const c of conflicts) {
+    delInst.run(c.evening_id);
+    delQna.run(c.evening_id);
+    changed++;
+  }
+  if (changed > 0) console.log(`已清理 ${changed} 条「答疑+晚自习」重复计酬冲突（删除晚自习，保留答疑）`);
+}
+
 export { UPLOAD_DIR, DB_PATH, DATA_DIR };
