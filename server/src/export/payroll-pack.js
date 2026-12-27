@@ -1587,13 +1587,13 @@ function fillSheet14(wb, { allRows, teachers, fin, sumTotRow, payColLetter, dedu
     }
   }
   void teachers; void fin;
-  // 去重提示：导出时对「同日同年级答疑+晚自习」做了兜底去重（保留答疑、丢弃晚自习），在此说明
+  // 去重提示：导出时对「同天多次答疑/晚自习」做了兜底去重（保留金额最高、答疑优先），在此说明
   if (dedupeCount > 0) {
     // 在「说明」行（R24）追加提示，若说明行内容已被模板占用则直接覆盖
     for (let r = 1; r <= ws.rowCount; r++) {
       const v = ws.getCell(r, 1).value;
       if (typeof v === 'string' && v.trim() === '说明') {
-        ws.getCell(r, 2).value = `明细行数超出 31 行时需扩展引用范围。本次导出已自动去重 ${dedupeCount} 条「同日同年级答疑+晚自习」冲突（保留答疑、丢弃晚自习）。`;
+        ws.getCell(r, 2).value = `明细行数超出 31 行时需扩展引用范围。本次导出已自动去重 ${dedupeCount} 条「同天多次答疑/晚自习」重复计酬（保留答疑优先、金额最高的一条）。`;
       }
     }
   }

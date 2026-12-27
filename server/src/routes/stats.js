@@ -526,28 +526,47 @@ export function queryRows(from_date, to_date, term, teacher_id, includeCancelled
   return db.prepare(sql).all(...params);
 }
 
-// 导出/对账时的兜底去重：同一老师 + 同一天 + 同一年级，答疑与晚自习并存属重复计酬（录入层已拦截，
-// 迁移已清存量，但手工加课/脚本灌入可能绕过校验）。导出时保留「答疑」、丢弃「晚自习」，
-// 与录入规则「只保留一条（答疑）」一致。返回 { rows, removed }。
-// 判定用 class_grade（年级）而非 class_id，因为答疑挂年级虚班、晚自习挂具体行政班，二者 class_id 不同但同属一个年级。
-export function dedupeEveningVsQna(rows) {
-  // 先按「教师×日期×年级」分组，看是否同时存在答疑与晚自习
-  const groups = new Map(); // key -> { hasQna, hasEvening }
-  const keyOf = (r) => `${r.teacher_id}|${r.date}|${r.class_grade ?? ''}`;
+// 导出/对账时的兜底去重：同一老师 + 同一天，答疑/晚自习属「晚间课务」，只计一次。
+// 规则（与业务口径一致）：
+//   1. 同天既有答疑又有晚自习 → 保留答疑（晚自习视为重复申报，丢弃）；
+//   2. 同天多次答疑（如跨年级高一+高二）→ 只保留金额最高的一条；
+//   3. 同天多次晚自习 → 只保留金额最高的一条。
+// 金额 = 单价（含分年级覆盖价）× unit_count。停课记录不参与去重。
+// 返回 { rows, removed }。
+export function dedupeEveningVsQna(rows, ctx) {
+  const keyOf = (r) => `${r.teacher_id}|${r.date}`;
+  const payOf = (r) => {
+    const unit = r.unit_count ?? 1;
+    const rate = (r.period_type === '答疑' || r.period_type === '晚自习')
+      ? (ctx.gradePayOf(r.period_type, r.class_grade) ?? ctx.periodTypePays.get(r.period_type) ?? 0)
+      : 0;
+    return rate * unit;
+  };
+  // 按「教师×日期」分组：答疑/晚自习各自收集 active 记录
+  const groups = new Map(); // key -> { qna: [], evening: [] }
   for (const r of rows) {
     if (r.cancelled) continue;
     if (r.period_type !== '答疑' && r.period_type !== '晚自习') continue;
     const k = keyOf(r);
-    if (!groups.has(k)) groups.set(k, { hasQna: false, hasEvening: false });
+    if (!groups.has(k)) groups.set(k, { qna: [], evening: [] });
     const g = groups.get(k);
-    if (r.period_type === '答疑') g.hasQna = true;
-    else g.hasEvening = true;
+    if (r.period_type === '答疑') g.qna.push(r);
+    else g.evening.push(r);
   }
-  // 冲突组：同 key 既有答疑又有晚自习 → 丢弃该 key 下的晚自习记录
-  const conflictKeys = new Set([...groups.entries()].filter(([, g]) => g.hasQna && g.hasEvening).map(([k]) => k));
+  // 每组确定「保留哪条」：有答疑→保留答疑中金额最高；无答疑→保留晚自习中金额最高
+  const keepIds = new Set();
+  for (const [, g] of groups) {
+    const pool = g.qna.length > 0 ? g.qna : g.evening;
+    const best = pool.reduce((a, b) => (payOf(a) >= payOf(b) ? a : b));
+    keepIds.add(best.id);
+  }
   let removed = 0;
   const out = rows.filter((r) => {
-    if (r.period_type === '晚自习' && conflictKeys.has(keyOf(r))) { removed++; return false; }
+    if (r.cancelled) return true; // 停课记录不参与去重
+    if (r.period_type === '答疑' || r.period_type === '晚自习') {
+      const k = keyOf(r);
+      if (groups.has(k) && !keepIds.has(r.id)) { removed++; return false; }
+    }
     return true;
   });
   return { rows: out, removed };
@@ -980,14 +999,14 @@ router.get('/financial-check', roleRequired(...RESULT_VIEW_ROLES), (req, res) =>
   const { from_date, to_date, term, teacher_id } = req.query;
   if (!from_date || !to_date) return res.status(400).json({ ok: false, error: '请提供 from_date 与 to_date' });
   const ctx = loadContext();
-  // 兜底去重：同日同年级答疑+晚自习并存时保留答疑、丢弃晚自习，与导出财务审核包口径一致
-  const deduped = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id, true));
+  // 兜底去重：同天答疑/晚自习只计一次（保留答疑或金额最高），与导出财务审核包口径一致
+  const deduped = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id, true), ctx);
   const rows = deduped.rows; // 含停课，用于代课成对校验
 
   const round2 = (v) => Math.round((v || 0) * 100) / 100;
   const issues = [];
   if (deduped.removed > 0) {
-    issues.push({ code: 'deduped_evening_qna', level: 'warn', msg: `检测到 ${deduped.removed} 条「同日同年级答疑+晚自习」重复计酬，已自动去重（保留答疑、丢弃晚自习）。` });
+    issues.push({ code: 'deduped_evening_qna', level: 'warn', msg: `检测到 ${deduped.removed} 条「同天多次答疑/晚自习」重复计酬，已自动去重（保留答疑优先、金额最高的一条）。` });
   }
 
   // 1) 明细口径：逐条 active 记录课酬之和（与汇总口径一致，用于勾稽）
@@ -1157,10 +1176,10 @@ router.get('/financial-pack', roleRequired(...RESULT_VIEW_ROLES), async (req, re
   const { from_date, to_date, term, teacher_id } = req.query;
   if (!from_date || !to_date) return res.status(400).json({ ok: false, error: '请提供 from_date 与 to_date' });
   const ctx = loadContext();
-  // 兜底去重：同日同年级答疑+晚自习并存时保留答疑、丢弃晚自习（录入层已拦截，此处再兜底防脏数据）
-  const deduped = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id));
+  // 兜底去重：同天答疑/晚自习只计一次（保留答疑或金额最高），录入层已拦截，此处再兜底防脏数据
+  const deduped = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id), ctx);
   const rows = deduped.rows;
-  const dedupedAll = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id, true));
+  const dedupedAll = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id, true), ctx);
   const allRows = dedupedAll.rows;
   const fin = buildFinancial(rows, ctx);
 
