@@ -15,7 +15,7 @@ export default function MobileCorrection() {
   const [typePays, setTypePays] = useState([]);
   const [typeCoefs, setTypeCoefs] = useState([]);
   const [subjects, setSubjects] = useState([]);
-  const [form, setForm] = useState({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', date: '', direction: 'add', reason: '', effective_date: '' });
+  const [form, setForm] = useState({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', date: '', direction: 'add', reason: '', effective_date: '', term: '常规' });
   const [showForm, setShowForm] = useState(false);
   const [error, setError] = useState('');
 
@@ -63,10 +63,11 @@ export default function MobileCorrection() {
         delta_count,
         reason: form.reason.trim(),
         effective_date: form.effective_date,
+        term: form.period_type === '正课' ? form.term : undefined,
       });
       toast.success(r.data.data.status === 'approved' ? '更正已生效' : '更正申请已提交');
       setShowForm(false);
-      setForm((f) => ({ ...f, period_type: '晚自习', subject: '', grade: '', date: '', direction: 'add', reason: '', effective_date: '' }));
+      setForm((f) => ({ ...f, period_type: '晚自习', subject: '', grade: '', date: '', direction: 'add', reason: '', effective_date: '', term: '常规' }));
       load();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -106,6 +107,19 @@ export default function MobileCorrection() {
               <option value="正课">正课</option>
             </select>
           </div>
+          {form.period_type === '正课' && (
+            <div className="mapply-field">
+              <label>时段（补课/正课）</label>
+              <select className="mapply-select" value={form.term} onChange={(e) => setForm({ ...form, term: e.target.value })}>
+                <option value="常规">常规</option>
+                <option value="节假补课">节假补课</option>
+                <option value="夏令营">夏令营</option>
+                <option value="冬令营">冬令营</option>
+                <option value="全员夏令营">全员夏令营</option>
+                <option value="全员冬令营">全员冬令营</option>
+              </select>
+            </div>
+          )}
           <div className="mapply-field">
             <label>被更正的日期</label>
             <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} />
@@ -153,7 +167,7 @@ export default function MobileCorrection() {
               mine.map((c) => (
                 <div key={c.id} className="mitem">
                   <div className="mitem-main">
-                    <div className="mitem-title">{c.period_type} · {c.date} · 差额 {c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count} 节</div>
+                    <div className="mitem-title">{c.period_type}{c.term && c.term !== '常规' ? ` · ${c.term}` : ''} · {c.date} · 差额 {c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count} 节</div>
                     <div className="mitem-sub">{c.reason} · 生效 {c.effective_date || '-'}</div>
                   </div>
                   <div className="mitem-side">

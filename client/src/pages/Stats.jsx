@@ -52,7 +52,7 @@ export default function Stats() {
   const canReviewCorrection = DIRECTOR_ROLES.includes(user.role); // 可审核/撤销（仅 admin/教务主任）
   const isTeacher = user.role === '教师';
   const [corrections, setCorrections] = useState([]);
-  const [corrForm, setCorrForm] = useState({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', class_id: '', date: '', direction: 'add', reason: '', effective_date: '' });
+  const [corrForm, setCorrForm] = useState({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', class_id: '', date: '', direction: 'add', reason: '', effective_date: '', term: '常规' });
   const [corrShow, setCorrShow] = useState(false);
 
   const loadCorrections = async () => {
@@ -92,10 +92,11 @@ export default function Stats() {
         delta_count,
         reason: corrForm.reason.trim(),
         effective_date: corrForm.effective_date,
+        term: corrForm.period_type === '正课' ? corrForm.term : undefined,
       });
       toast.success(r.data.data.status === 'approved' ? '更正已生效' : '更正申请已提交');
       setCorrShow(false);
-      setCorrForm({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', class_id: '', date: '', direction: 'add', reason: '', effective_date: '' });
+      setCorrForm({ teacher_id: '', period_type: '晚自习', subject: '', grade: '', class_id: '', date: '', direction: 'add', reason: '', effective_date: '', term: '常规' });
       loadCorrections();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -506,12 +507,13 @@ export default function Stats() {
             <p className="muted" style={{ textAlign: 'center', padding: '24px 0', margin: 0 }}>暂无更正记录</p>
           ) : (
             <table>
-              <thead><tr><th>教师</th><th>类型</th><th>被更正日期</th><th>节数差额</th><th>课酬差额</th><th>生效日期</th><th>原因</th><th>状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>教师</th><th>类型</th><th>时段</th><th>被更正日期</th><th>节数差额</th><th>课酬差额</th><th>生效日期</th><th>原因</th><th>状态</th><th>操作</th></tr></thead>
               <tbody>
                 {corrections.map((c) => (
                   <tr key={c.id}>
                     <td className="strong">{c.teacher_name || '-'}</td>
                     <td><span className={`period-tag period-${c.period_type}`}>{c.period_type}</span></td>
+                    <td>{c.term || '常规'}</td>
                     <td>{c.date || '-'}</td>
                     <td className="num">{c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count}</td>
                     <td className="num">{c.delta_pay > 0 ? `+${c.delta_pay}` : c.delta_pay}</td>
@@ -575,6 +577,19 @@ export default function Stats() {
                   <option value="正课">正课</option>
                 </select>
               </div>
+              {corrForm.period_type === '正课' && (
+                <div className="form-row">
+                  <label>时段（补课/正课）</label>
+                  <select value={corrForm.term} onChange={(e) => setCorrForm({ ...corrForm, term: e.target.value })}>
+                    <option value="常规">常规</option>
+                    <option value="节假补课">节假补课</option>
+                    <option value="夏令营">夏令营</option>
+                    <option value="冬令营">冬令营</option>
+                    <option value="全员夏令营">全员夏令营</option>
+                    <option value="全员冬令营">全员冬令营</option>
+                  </select>
+                </div>
+              )}
               <div className="form-row">
                 <label>被更正日期 *</label>
                 <input type="date" value={corrForm.date} onChange={(e) => setCorrForm({ ...corrForm, date: e.target.value })} />

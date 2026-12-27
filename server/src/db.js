@@ -561,6 +561,10 @@ CREATE INDEX IF NOT EXISTS idx_correction_orders_teacher ON correction_orders(te
 CREATE INDEX IF NOT EXISTS idx_correction_orders_status ON correction_orders(status);
 `);
 
+// 课务更正支持「时段」：补课（节假补课）及夏/冬令营等非规时段按教师课酬标准计酬，
+// 与常规正课（按系数折算不计钱）区分。默认「常规」兼容历史更正单。
+ensureColumn('correction_orders', 'term', "TEXT NOT NULL DEFAULT '常规'");
+
 // ===== 课务监控：应报模板（数量级：年级 × 课务类型 = 一个监控项目）=====
 // 供监控看板比对「应报 vs 实报」抓漏报/多报。实报不落库，实时从 qna_lessons 按日期聚合。
 // 每个「监控项目」一行：enabled 开关 + counts JSON（周几 -> 应报节数）。

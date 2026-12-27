@@ -1653,7 +1653,7 @@ function fillSheet16(wb, { fromDate, toDate }) {
     WHERE c.status = 'approved' AND c.effective_date >= ? AND c.effective_date <= ?
     ORDER BY c.effective_date, c.id`).all(fromDate, toDate);
 
-  const headers = ['序号', '教师', '课务类型', '被更正日期', '节数差额', '课酬差额(元)', '生效日期', '更正原因'];
+  const headers = ['序号', '教师', '课务类型', '时段', '被更正日期', '节数差额', '课酬差额(元)', '生效日期', '更正原因'];
   headers.forEach((h, i) => {
     const cell = ws.getCell(1, i + 1);
     cell.value = h;
@@ -1669,6 +1669,7 @@ function fillSheet16(wb, { fromDate, toDate }) {
       idx + 1,
       c.teacher_name || '-',
       c.period_type,
+      c.term || '常规',
       c.date,
       c.delta_count > 0 ? `+${c.delta_count}` : c.delta_count,
       c.delta_pay > 0 ? `+${c.delta_pay}` : c.delta_pay,
@@ -1685,7 +1686,7 @@ function fillSheet16(wb, { fromDate, toDate }) {
 
   // 列宽
   ws.columns = [
-    { width: 6 }, { width: 12 }, { width: 12 }, { width: 14 },
+    { width: 6 }, { width: 12 }, { width: 12 }, { width: 12 }, { width: 14 },
     { width: 10 }, { width: 14 }, { width: 14 }, { width: 40 },
   ];
 
