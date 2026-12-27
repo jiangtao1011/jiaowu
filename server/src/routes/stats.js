@@ -526,6 +526,33 @@ export function queryRows(from_date, to_date, term, teacher_id, includeCancelled
   return db.prepare(sql).all(...params);
 }
 
+// 导出/对账时的兜底去重：同一老师 + 同一天 + 同一年级，答疑与晚自习并存属重复计酬（录入层已拦截，
+// 迁移已清存量，但手工加课/脚本灌入可能绕过校验）。导出时保留「答疑」、丢弃「晚自习」，
+// 与录入规则「只保留一条（答疑）」一致。返回 { rows, removed }。
+// 判定用 class_grade（年级）而非 class_id，因为答疑挂年级虚班、晚自习挂具体行政班，二者 class_id 不同但同属一个年级。
+export function dedupeEveningVsQna(rows) {
+  // 先按「教师×日期×年级」分组，看是否同时存在答疑与晚自习
+  const groups = new Map(); // key -> { hasQna, hasEvening }
+  const keyOf = (r) => `${r.teacher_id}|${r.date}|${r.class_grade ?? ''}`;
+  for (const r of rows) {
+    if (r.cancelled) continue;
+    if (r.period_type !== '答疑' && r.period_type !== '晚自习') continue;
+    const k = keyOf(r);
+    if (!groups.has(k)) groups.set(k, { hasQna: false, hasEvening: false });
+    const g = groups.get(k);
+    if (r.period_type === '答疑') g.hasQna = true;
+    else g.hasEvening = true;
+  }
+  // 冲突组：同 key 既有答疑又有晚自习 → 丢弃该 key 下的晚自习记录
+  const conflictKeys = new Set([...groups.entries()].filter(([, g]) => g.hasQna && g.hasEvening).map(([k]) => k));
+  let removed = 0;
+  const out = rows.filter((r) => {
+    if (r.period_type === '晚自习' && conflictKeys.has(keyOf(r))) { removed++; return false; }
+    return true;
+  });
+  return { rows: out, removed };
+}
+
 // 非规时段（有课酬标准的时段）：pay_standard 的五档 + 节假补课。
 // 与 computePay 的分支顺序保持一致：折算类型 → 按次计酬类型 → 非规时段 → 常规正课。
 export const NON_REGULAR_TERMS = ['夏令营', '冬令营', '全员夏令营', '全员冬令营', '节假补课'];
@@ -953,10 +980,15 @@ router.get('/financial-check', roleRequired(...RESULT_VIEW_ROLES), (req, res) =>
   const { from_date, to_date, term, teacher_id } = req.query;
   if (!from_date || !to_date) return res.status(400).json({ ok: false, error: '请提供 from_date 与 to_date' });
   const ctx = loadContext();
-  const rows = queryRows(from_date, to_date, term, teacher_id, true); // 含停课，用于代课成对校验
+  // 兜底去重：同日同年级答疑+晚自习并存时保留答疑、丢弃晚自习，与导出财务审核包口径一致
+  const deduped = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id, true));
+  const rows = deduped.rows; // 含停课，用于代课成对校验
 
   const round2 = (v) => Math.round((v || 0) * 100) / 100;
   const issues = [];
+  if (deduped.removed > 0) {
+    issues.push({ code: 'deduped_evening_qna', level: 'warn', msg: `检测到 ${deduped.removed} 条「同日同年级答疑+晚自习」重复计酬，已自动去重（保留答疑、丢弃晚自习）。` });
+  }
 
   // 1) 明细口径：逐条 active 记录课酬之和（与汇总口径一致，用于勾稽）
   let detailPay = 0;
@@ -1125,9 +1157,12 @@ router.get('/financial-pack', roleRequired(...RESULT_VIEW_ROLES), async (req, re
   const { from_date, to_date, term, teacher_id } = req.query;
   if (!from_date || !to_date) return res.status(400).json({ ok: false, error: '请提供 from_date 与 to_date' });
   const ctx = loadContext();
-  const rows = queryRows(from_date, to_date, term, teacher_id);
+  // 兜底去重：同日同年级答疑+晚自习并存时保留答疑、丢弃晚自习（录入层已拦截，此处再兜底防脏数据）
+  const deduped = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id));
+  const rows = deduped.rows;
+  const dedupedAll = dedupeEveningVsQna(queryRows(from_date, to_date, term, teacher_id, true));
+  const allRows = dedupedAll.rows;
   const fin = buildFinancial(rows, ctx);
-  const allRows = queryRows(from_date, to_date, term, teacher_id, true);
 
   try {
     const buf = await buildPayrollPack({
@@ -1135,6 +1170,7 @@ router.get('/financial-pack', roleRequired(...RESULT_VIEW_ROLES), async (req, re
       fromDate: from_date, toDate: to_date, term: term || null,
       userName: req.user?.name || req.user?.username || '课程中心',
       cfg: loadFinancialConfig(),
+      dedupeCount: deduped.removed,
     });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`课酬课时统计_${from_date}_${to_date}.xlsx`)}`);
