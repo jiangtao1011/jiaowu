@@ -44,6 +44,12 @@ function styleTotal(cell) {
 
 function fmtDate(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 function dowOf(dateStr) { const d = new Date(`${dateStr}T00:00:00`); return d.getDay() === 0 ? 7 : d.getDay(); }
+// 本地日期时间 YYYY-MM-DD HH:MM（财务审核说明「生成日期」用）
+function localDateTimeNow() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 function dateRange(from, to) {
   const out = [];
   const c = new Date(`${from}T00:00:00`);
@@ -185,6 +191,7 @@ export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDa
     if (sheetDisabled(cfg, name)) off.add(name);
   }
 
+  fillFinanceNote(wb, { fromDate, toDate, term, userName, header: cfg?.header });
   fillSheet00(wb, { fromDate, toDate, term, userName, cfg });
   fillSheet01(wb, { teachers, teacherInfo, rows, ctx });
   fillSheet02(wb, { rows, teachers, teacherInfo, ctx, fromDate, toDate });
@@ -265,6 +272,186 @@ function ensureRows(ws, startRow, need, tplCapacity, colRange) {
   for (let k = 0; k < extra; k++) {
     copyRowStyle(ws, srcRow, insertAt + k, 'A', colRange);
   }
+}
+
+// ===== 财务审核说明（排最前，供财务复核直接读） =====
+// 依据区间内上课日历（school_calendar 的 停课/放假/补课/调课）逐条生成「事件清单 + 计酬影响」说明。
+// 只列区间内实际落在日历上的日期；区间外或未标记的普通上课日不逐条列出，只在「正课概览」里给总量。
+function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
+  // 区间内日历事件（按日期升序），grade 空=全校，非空=仅该年级
+  const cal = db.prepare(`
+    SELECT date, grade, type, make_up_for, make_up_set, note
+    FROM school_calendar
+    WHERE date >= ? AND date <= ? AND type IN ('停课','放假','补课','调课')
+    ORDER BY date, COALESCE(grade, ''), type`).all(fromDate, toDate);
+
+  // 区间自然日数（周六周日计为周末）
+  const totalDays = dateRange(fromDate, toDate).length;
+  const weekendDays = dateRange(fromDate, toDate).filter((d) => { const w = dowOf(d); return w === 6 || w === 7; }).length;
+  const weekdayDays = totalDays - weekendDays;
+
+  // 类别统计：
+  // - 停课/放假按「日期」去重（同一天多个年级各自停课仍算一个停课日），并区分「全校（grade 空）」与「仅部分年级」。
+  // - 补课/调课按「日期+年级」逐条列出（同一天各年级可能补不同套）。
+  const fullOffDays = new Set();    // 全校停课/放假的日期
+  const partialOffDays = new Set(); // 仅部分年级停课/放假的日期
+  const makeupCount = { 补课: 0, 调课: 0 };
+  for (const c of cal) {
+    if (c.type === '补课' || c.type === '调课') { makeupCount[c.type]++; continue; }
+    if (c.grade) partialOffDays.add(c.date); else fullOffDays.add(c.date);
+  }
+
+  // 停课影响的正课节数（区间内被取消的「常规正课」记录），供「实际应发」口径参考
+  const cancelledCore = db.prepare(`
+    SELECT COUNT(*) AS c FROM lesson_instances
+    WHERE date >= ? AND date <= ? AND cancelled = 1 AND period_type = '正课' AND term = '常规'`).get(fromDate, toDate).c;
+
+  // 学段/统计区间（表头用，不改校历口径）
+  const season = term || '常规';
+  const num = (v) => Number(v) || 0;
+
+  const ws = wb.addWorksheet('财务审核说明');
+  // 排到工作簿最前：现有 sheet 整体后移一位，本表占 orderNo 0。
+  // （exceljs 无 moveWorksheet；模板 00_填写说明 的 orderNo 已是 0，直接设 0 会冲突。）
+  for (const s of wb.worksheets) if (s !== ws) s.orderNo += 1;
+  ws.orderNo = 0;
+
+  const th = { bold: true, color: { argb: 'FFFFFFFF' }, name: '微软雅黑', size: 11 };
+  const hdrFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2F5597' } };
+  const thin = { style: 'thin', color: { argb: 'FFB0B0B0' } };
+  const box = (c) => { c.border = { top: thin, left: thin, bottom: thin, right: thin }; c.alignment = { vertical: 'middle' }; };
+  const center = { vertical: 'middle', horizontal: 'center', wrapText: true };
+
+  const set = (row, col, val, opts = {}) => {
+    const c = ws.getCell(row, col);
+    c.value = val;
+    if (opts.fill) c.fill = opts.fill;
+    if (opts.font) c.font = { name: '微软雅黑', size: 10, ...opts.font };
+    if (opts.align) c.alignment = { vertical: 'middle', ...opts.align };
+    if (opts.border) box(c);
+    if (opts.numFmt) c.numFmt = opts.numFmt;
+  };
+
+  // ===== 标题 =====
+  ws.mergeCells(1, 1, 1, 6);
+  const t = ws.getCell(1, 1);
+  t.value = '课酬财务审核说明';
+  t.font = { name: '微软雅黑', bold: true, size: 16, color: { argb: 'FF1F3864' } };
+  t.alignment = { vertical: 'middle', horizontal: 'center' };
+  ws.getRow(1).height = 28;
+
+  // ===== 基本信息 =====
+  ws.mergeCells(3, 1, 3, 6);
+  ws.getCell(3, 1).value = header || '课程中心';
+  ws.getCell(3, 1).font = { name: '微软雅黑', bold: true, size: 12, color: { argb: 'FF1F3864' } };
+  ws.getCell(3, 1).alignment = center;
+  ws.getRow(3).height = 20;
+
+  const meta = [
+    ['统计区间', `${fromDate} ~ ${toDate}`],
+    ['学段', season],
+    ['填报人', userName || ''],
+    ['生成日期', localDateTimeNow()],
+    ['区间自然日', `${totalDays} 天（工作日 ${weekdayDays}、周末 ${weekendDays}）`],
+  ];
+  let mr = 4;
+  for (const [k, v] of meta) {
+    set(mr, 1, k, { font: { bold: true, color: { argb: 'FF1F3864' } } });
+    set(mr, 2, v);
+    ws.mergeCells(mr, 2, mr, 6);
+    mr++;
+  }
+
+  // ===== 校历概览 =====
+  mr += 1;
+  ws.mergeCells(mr, 1, mr, 6);
+  set(mr, 1, '一、本区间上课日历概览（校历）', { font: { bold: true, size: 12, color: { argb: 'FF1F3864' } } });
+  mr++;
+  const overview = [
+    ['全校停课/放假天数', `${fullOffDays.size} 天`],
+    ['仅部分年级停课天数', `${partialOffDays.size} 天（详见下方清单）`],
+    ['补课/调课事件', `${num(makeupCount['补课']) + num(makeupCount['调课'])} 条（详见下方清单）`],
+    ['停课影响的正课节数', `${cancelledCore} 节（区间内已取消的常规正课记录）`],
+  ];
+  for (const [k, v] of overview) {
+    set(mr, 1, k, { border: true, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } }, font: { bold: true } });
+    set(mr, 2, v, { border: true });
+    ws.mergeCells(mr, 2, mr, 6);
+    mr++;
+  }
+
+  // ===== 事件清单表头 =====
+  mr += 1;
+  ws.mergeCells(mr, 1, mr, 6);
+  set(mr, 1, '二、区间内日历事件清单（按日期升序）', { font: { bold: true, size: 12, color: { argb: 'FF1F3864' } } });
+  mr++;
+  const heads = ['日期', '星期', '年级', '类型', '计酬影响', '备注'];
+  heads.forEach((h, i) => set(mr, 1 + i, h, { fill: hdrFill, font: th, align: center, border: true }));
+  const headRow = mr;
+
+  // 类型 → 计酬影响文案
+  const impact = {
+    '放假': '全体停课，课表固定排班（答疑/晚自习等）一并停，不计酬',
+    '停课': '只停计划正课（不计酬）；固定排班答疑/晚自习照常计酬',
+    '补课': '补课日，按节假补课标准计酬',
+    '调课': '调课日，按常规课时计酬',
+  };
+
+  if (cal.length === 0) {
+    mr++;
+    ws.mergeCells(mr, 1, mr, 6);
+    set(mr, 1, '本区间校历无停课/放假/补课/调课标记，按常规课表正常计酬。', { align: { horizontal: 'left', wrapText: true } });
+    mr++;
+  } else {
+    for (const c of cal) {
+      mr++;
+      const dowName = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'][dowOf(c.date)] || '';
+      set(mr, 1, c.date, { border: true, align: center, numFmt: STYLE.DATE_FMT });
+      set(mr, 2, dowName, { border: true, align: center });
+      set(mr, 3, c.grade || '全校', { border: true, align: center });
+      // 类型色块（便于财务一眼扫出放假/停课/补课/调课）
+      const typeColor = { '放假': 'FFC00000', '停课': 'FFED7D31', '补课': 'FF4472C4', '调课': 'FF70AD47' }[c.type] || 'FF808080';
+      set(mr, 4, c.type, { border: true, align: center, font: { bold: true, color: { argb: 'FFFFFFFF' } }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: typeColor } } });
+      let effect = impact[c.type] || '';
+      if ((c.type === '补课' || c.type === '调课') && c.make_up_set != null) effect += `（用第 ${c.make_up_set} 套补课课表）`;
+      set(mr, 5, effect, { border: true, align: { horizontal: 'left', wrapText: true } });
+      set(mr, 6, c.note || '', { border: true, align: { horizontal: 'left', wrapText: true } });
+    }
+  }
+
+  // ===== 审核口径要点 =====
+  mr += 2;
+  ws.mergeCells(mr, 1, mr, 6);
+  set(mr, 1, '三、财务审核口径要点', { font: { bold: true, size: 12, color: { argb: 'FF1F3864' } } });
+  mr++;
+  const notes = [
+    '1. 本说明仅反映「上课日历」对课酬的影响，最终金额以 12_财务汇总表 / 13_课酬明细 / 14_勾稽校验 为准。',
+    '2. 「停课」只停计划正课；答疑、晚自习、值日等按次计酬课是否计酬由申报/课务更正决定，不随校历停课一刀切。',
+    '3. 「放假」连固定排班的答疑/晚自习也一并停；临时单次申报不经过校历展开，不受影响。',
+    '4. 「补课」按节假补课标准计酬；「调课」按常规课时计酬。',
+    '5. 多套补课课表按套号区分，套号对应各年级独立的补课课表（见校历事件清单的套号）。',
+  ];
+  for (const n of notes) {
+    ws.mergeCells(mr, 1, mr, 6);
+    set(mr, 1, n, { align: { horizontal: 'left', wrapText: true } });
+    ws.getRow(mr).height = 16;
+    mr++;
+  }
+
+  // ===== 签字栏 =====
+  mr += 1;
+  const signs = [['制表人（教务员）', ''], ['审核人（教务主任）', ''], ['财务复核', ''], ['校长审批', '']];
+  for (const [label, _name] of signs) {
+    set(mr, 1, label, { font: { bold: true } });
+    set(mr, 2, '', { border: { bottom: thin } });
+    mr++;
+  }
+
+  // ===== 列宽 =====
+  ws.columns = [
+    { width: 14 }, { width: 8 }, { width: 10 }, { width: 10 },
+    { width: 46 }, { width: 22 },
+  ];
 }
 
 // ===== 00 填写说明 =====
