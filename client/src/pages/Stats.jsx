@@ -445,10 +445,9 @@ export default function Stats() {
     } catch (e) { toast.error(errMsg(e)); }
   };
 
-  const round1 = (v) => Math.round((v || 0) * 10) / 10;
   const round2 = (v) => Math.round((v || 0) * 100) / 100;
 
-  const totalLessons = round1(summary.reduce((s, r) => s + (r.total || 0), 0));
+  const totalLessons = round2(summary.reduce((s, r) => s + (r.total || 0), 0));
   const totalWeighted = round2(summary.reduce((s, r) => s + (r.weighted_total || 0), 0));
   const totalPay = round2(summary.reduce((s, r) => s + (r.pay_total || 0), 0));
   const teacherCount = summary.length;
@@ -470,10 +469,10 @@ export default function Stats() {
   const moneyCols = new Set([...summaryTypes].filter((t) => t === '节假补课' || typePays.some((x) => x.name === t)));
   const weightCols = new Set([...summaryTypes].filter((t) => !moneyCols.has(t)));
   const summaryTotals = summary.reduce((acc, r) => {
-    acc.total = round1(acc.total + (r.total || 0));
+    acc.total = round2(acc.total + (r.total || 0));
     acc.weighted = round2(acc.weighted + (r.weighted_total || 0));
     acc.pay = round2(acc.pay + (r.pay_total || 0));
-    for (const t of summaryTypes) acc.byType[t] = round1((acc.byType[t] || 0) + (r[t] || 0));
+    for (const t of summaryTypes) acc.byType[t] = round2((acc.byType[t] || 0) + (r[t] || 0));
     return acc;
   }, { total: 0, weighted: 0, pay: 0, byType: {} });
 
