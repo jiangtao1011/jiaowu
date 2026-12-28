@@ -1013,9 +1013,11 @@ function fillSheet07(wb, { rows, ctx }) {
   return { lastRow }; // 明细区最后一行（供 10 表更新 SUMIF 引用范围）
 }
 
-// ===== 08 私人定制：A~I 明细区逐条（A教师 B类型 C学生 D人数 E开始时间 F结束时间 G时长 H学科 I补贴）+ K~L 按教师汇总区 =====
+// ===== 08 私人定制：A~I 明细区逐条（A教师 B类型 C学生 D课时数 E开始时间 F结束时间 G时长 H学科 I补贴）+ K~L 按教师汇总区 =====
 function fillSheet08(wb, { rows, ctx }) {
   const ws = wb.getWorksheet('08_私人定制');
+  // 表头名实相符：D 列存的是课时数（按次计酬次数，可小数），模板写「学生人数」有误
+  ws.getCell(1, 4).value = '课时数';
   const recs = rows.filter((r) => !r.cancelled && (r.period_type === '一对一' || r.period_type === '一对二')).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   for (let i = 0; i < recs.length; i++) {
     const rowIdx = 2 + i;
@@ -1045,7 +1047,8 @@ function fillSheet08(wb, { rows, ctx }) {
     ws.getCell(rowIdx, 1).value = r.teacher_name; // A 授课教师
     ws.getCell(rowIdx, 2).value = r.period_type;  // B 课程类型
     ws.getCell(rowIdx, 3).value = studentName;    // C 学生姓名
-    ws.getCell(rowIdx, 4).value = r.unit_count ?? 1; // D 学生人数(用课时数近似)
+    ws.getCell(rowIdx, 4).value = r.unit_count ?? 1; // D 课时数（按次计酬=次数，保留2位小数）
+    ws.getCell(rowIdx, 4).numFmt = '0.00'; // 2位小数显示，避免 0.67 被四舍五入成 1
     ws.getCell(rowIdx, 5).value = utcDateTime(r.date, startTime); // E 开始时间
     ws.getCell(rowIdx, 5).numFmt = 'yyyy-mm-dd hh:mm';
     ws.getCell(rowIdx, 6).value = utcDateTime(r.date, endTime);   // F 结束时间
@@ -1482,7 +1485,12 @@ function fillSheet12(wb, { teachers, fin, rows, ctx, cfg }) {
     cols.forEach((col, j) => {
       let v = sheet12Value(e, col);
       if (col.kind === 'seq') v = i + 1;
-      ws.getCell(rowIdx, j + 1).value = v;
+      const cell = ws.getCell(rowIdx, j + 1);
+      cell.value = v;
+      // 数值列统一 2 位小数显示（节数/折算课时/金额都可能带小数，如一对一 0.67 次、金额 268）
+      if (col.kind !== 'seq' && col.kind !== 'name' && col.kind !== 'note' && typeof v === 'number') {
+        cell.numFmt = '0.00';
+      }
     });
   });
 
