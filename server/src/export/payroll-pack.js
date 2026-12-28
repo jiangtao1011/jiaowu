@@ -1213,34 +1213,40 @@ function computePrepWorkload(rows, ctx, fromDate, toDate) {
   const workdays = dateRange(fromDate, toDate).filter((d) => { const w = dowOf(d); return w >= 1 && w <= 5; });
   const workdayCount = workdays.length;
 
-  // teacher_id -> Map<grade, Map<课次key, classIds[]>>
-  const byTeacher = new Map();
+  // 1) 按「老师 × 年级 × 学科 × 班级」统计各班的节数（date|period_no 去重）
+  //    同一老师同年级同学科教多个平行班时，取课时最多的那个班作为备课数（同一份备课，不累加）。
+  const byTeacher = new Map(); // teacher_id -> Map<grade, Map<subject, Map<class_id, Set<课次key>>>>
   for (const r of rows) {
     if (r.cancelled || r.period_type !== '正课' || r.term !== '常规' || !r.class_grade) continue;
     if (!byTeacher.has(r.teacher_id)) byTeacher.set(r.teacher_id, new Map());
     const gmap = byTeacher.get(r.teacher_id);
     if (!gmap.has(r.class_grade)) gmap.set(r.class_grade, new Map());
-    const lessons = gmap.get(r.class_grade);
-    const key = `${r.date}|${r.period_no}|${r.subject || ''}`;
-    if (!lessons.has(key)) lessons.set(key, []);
-    lessons.get(key).push(r.class_id);
+    const subjMap = gmap.get(r.class_grade);
+    const subj = r.subject || '';
+    if (!subjMap.has(subj)) subjMap.set(subj, new Map());
+    const classMap = subjMap.get(subj);
+    if (!classMap.has(r.class_id)) classMap.set(r.class_id, new Set());
+    classMap.get(r.class_id).add(`${r.date}|${r.period_no}`);
   }
 
-  // 计算结果：teacher_id -> { weeklyPrep, perGrade: Map<grade, {weekly, monthly}> }
+  // 2) 计算结果：teacher_id -> { weeklyPrep, perGrade: Map<grade, {weekly, monthly}> }
   const result = new Map();
   for (const [tid, gmap] of byTeacher) {
     const perGrade = new Map();
     let weeklySum = 0;
-    for (const [grade, lessons] of gmap) {
-      let S = 0; // 周期内打折课次总和
-      for (const [, classIds] of lessons) {
-        const k = classIds.length;
-        let w = 0;
-        for (const cid of classIds) {
+    for (const [grade, subjMap] of gmap) {
+      let S = 0; // 周期内备课课时总和（已按多班取高、单班小班打折）
+      for (const [, classMap] of subjMap) {
+        const classes = [...classMap.entries()].map(([cid, keys]) => ({ cid, count: keys.size }));
+        if (classes.length === 1) {
+          // 单班：班额 ≤ 小班门槛 → 课时 × 班额/满班基准；否则按原始课时
+          const { cid, count } = classes[0];
           const size = ctx.effSize(cid);
-          w += (1 / k) * (size <= SMALL ? size / FULL_CLASS : 1);
+          S += size <= SMALL ? count * (size / FULL_CLASS) : count;
+        } else {
+          // 多班：取课时最多的班，不打折（同一份备课，不因多班累加，也不因小班再打折）
+          S += Math.max(...classes.map((c) => c.count));
         }
-        S += w;
       }
       const off = new Set();
       for (const g of ['', grade]) if (offByGrade.has(g)) offByGrade.get(g).forEach((d) => off.add(d));
