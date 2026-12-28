@@ -273,10 +273,12 @@ router.post('/generate', roleRequired(...DIRECTOR_ROLES), (req, res) => {
   const end = new Date(`${to_date}T00:00:00`);
   while (cursor <= end) { allDates.push(fmtDate(cursor)); cursor.setDate(cursor.getDate() + 1); }
 
-  // 重新生成：先删区间内课表展开的记录，避免改表/改校历后叠加重复计酬
+  // 重新生成：先删区间内课表展开的记录，避免改表/改校历后叠加重复计酬。
+  // 仅删「未取消」的记录——手工停课（cancelled=1）与代课（原记录 cancelled=1）是用户覆盖，
+  // 应跨重新生成保留；下面的 exists 检查会识别这些 cancelled 行并跳过重插。
   let deleted = 0;
   if (replace) {
-    deleted = Number(db.prepare('DELETE FROM lesson_instances WHERE date >= ? AND date <= ? AND source = ?')
+    deleted = Number(db.prepare('DELETE FROM lesson_instances WHERE date >= ? AND date <= ? AND source = ? AND cancelled = 0')
       .run(from_date, to_date, 'schedule').changes);
   }
 
@@ -290,9 +292,11 @@ router.post('/generate', roleRequired(...DIRECTOR_ROLES), (req, res) => {
   const makeupRangeSchedules = schedules.filter((s) => s.term === '节假补课' && s.makeup_set == null);
   const formalSchedules = schedules.filter((s) => s.term !== '节假补课');
 
+  // 任一记录（含 cancelled=1 的手工停课/代课原记录）都视为「该课已展开」，
+  // 从而跳过重插——保证重新生成不会复活被手工停掉的课。
   const exists = db.prepare(`
     SELECT id FROM lesson_instances
-    WHERE schedule_id = ? AND date = ? AND period_no = ? AND cancelled = 0`);
+    WHERE schedule_id = ? AND date = ? AND period_no = ?`);
   const insert = db.prepare(`
     INSERT INTO lesson_instances (schedule_id, class_id, teacher_id, subject, date, period_no, period_type, term, source)
     VALUES (?,?,?,?,?,?,?,?, 'schedule')`);
