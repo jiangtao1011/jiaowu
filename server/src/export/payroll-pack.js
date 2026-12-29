@@ -18,13 +18,28 @@ const TEMPLATE_PATH = path.join(__dirname, '..', '..', 'templates', '课酬课�
 const round1 = (v) => Math.round((Number(v) || 0) * 10) / 10;
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
-// ===== 统一视觉样式（审核包各表一致） =====
-// 表头：深蓝底白字加粗；汇总/合计行：浅蓝底加粗；日期列：宽到能放下 yyyy-mm-dd，避免 ######。
+// ===== 设计令牌（统一视觉，与网页端「墨绿 + 琥珀金」同源）=====
+// 一套颜色/字体/数字格式贯穿全部 sheet，取代原先「深蓝表头 + 浅蓝合计 + 模板自带色」的多套混用。
+const TOKENS = {
+  // 墨绿主色阶：表头底 / 深主色 / 最深强调
+  primary: 'FF167D6F', primaryDark: 'FF0F5F54', primaryDeep: 'FF0A3F38',
+  // 浅墨绿底：合计行 / 斑马纹
+  primarySoft: 'FFEEF4F2', zebra: 'FFF7FAF9',
+  // 琥珀金：只给「钱」和「待办」相关（金额合计、封面关键数字）
+  gold: 'FFC9A24B', goldSoft: 'FFF6EFDD', goldInk: 'FF9A7C35',
+  onAccent: 'FFFFFFFF',
+  border: 'FFB0B0B0',
+  // 字体统一微软雅黑（与官方模板/财务习惯一致）
+  font: '微软雅黑',
+};
+
+// 向后兼容：现有过程表 fillSheet 代码仍引用 STYLE，这里统一指向墨绿令牌。
+// 表头：墨绿底白字加粗；合计行：浅墨绿底加粗；日期列：宽到能放下 yyyy-mm-dd，避免 ######。
 const STYLE = {
-  headerFill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4472C4' } },
-  headerFont: { name: '微软雅黑', bold: true, color: { argb: 'FFFFFFFF' }, size: 10 },
-  totalFill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E2F3' } },
-  totalFont: { name: '微软雅黑', bold: true, color: { argb: 'FF1F3864' }, size: 10 },
+  headerFill: { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.primary } },
+  headerFont: { name: TOKENS.font, bold: true, color: { argb: TOKENS.onAccent }, size: 10 },
+  totalFill: { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.primarySoft } },
+  totalFont: { name: TOKENS.font, bold: true, color: { argb: TOKENS.primaryDark }, size: 10 },
   DATE_FMT: 'yyyy-mm-dd',
   // yyyy-mm-dd 需要约 11 个字符宽度；日期列统一设 11，若合并跨 N 列则设 11*N
   DATE_WIDTH: 11,
@@ -40,6 +55,57 @@ function styleTotal(cell) {
   cell.fill = STYLE.totalFill;
   cell.font = STYLE.totalFont;
   cell.alignment = { vertical: 'middle', horizontal: 'center' };
+}
+
+// ===== 通用表渲染器（数据驱动，无硬编码容量）=====
+// 一套列定义 + 数据 → 自动表头/数据行/斑马纹/合计行/冻结/筛选/列宽。
+// 列定义：{ title, width?, align?, numFmt?, kind? }；kind: 'seq'序号 'text'文字 'num'数字 'money'金额 'date'日期。
+const NUM_FMT = { num: '0.00', money: '#,##0.00', int: '0' };
+function colAlign(kind) {
+  if (kind === 'num' || kind === 'money') return { vertical: 'middle', horizontal: 'right' };
+  if (kind === 'seq' || kind === 'date') return { vertical: 'middle', horizontal: 'center' };
+  return { vertical: 'middle', horizontal: 'left' };
+}
+function colNumFmt(kind) { return kind === 'money' ? NUM_FMT.money : kind === 'num' ? NUM_FMT.num : kind === 'date' ? STYLE.DATE_FMT : undefined; }
+
+// 写表头行（墨绿底白字），返回下一行号
+function renderHeader(ws, row, columns) {
+  columns.forEach((c, i) => {
+    const cell = ws.getCell(row, i + 1);
+    cell.value = c.title;
+    styleHeader(cell);
+    if (c.width) ws.getColumn(i + 1).width = c.width;
+  });
+  return row + 1;
+}
+// 写数据行（斑马纹 + 对齐 + 数字格式），values 与 columns 对齐
+function renderRow(ws, row, columns, values, { zebra } = {}) {
+  columns.forEach((c, i) => {
+    const cell = ws.getCell(row, i + 1);
+    cell.value = values[i];
+    cell.alignment = colAlign(c.kind);
+    if (c.kind === 'num' || c.kind === 'money' || c.kind === 'date') cell.numFmt = colNumFmt(c.kind);
+    if (zebra) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.zebra } };
+    cell.border = { top: { style: 'thin', color: { argb: TOKENS.border } }, left: { style: 'thin', color: { argb: TOKENS.border } }, bottom: { style: 'thin', color: { argb: TOKENS.border } }, right: { style: 'thin', color: { argb: TOKENS.border } } };
+  });
+  return row + 1;
+}
+// 写合计行（浅墨绿底加粗；sum 列写 SUM 公式，其余写给定值或留空），返回下一行号
+function renderTotal(ws, row, columns, { label = '合计', sumCols = [], fixed = {} } = {}) {
+  columns.forEach((c, i) => {
+    const cell = ws.getCell(row, i + 1);
+    if (c.kind === 'seq') cell.value = label;
+    else if (sumCols.includes(i)) cell.value = { formula: `SUM(${colName(i + 1)}${row - 1}:${colName(i + 1)}${row - 1})` };
+    else cell.value = fixed[i] ?? '';
+    styleTotal(cell);
+    if (c.kind === 'num' || c.kind === 'money') cell.numFmt = colNumFmt(c.kind);
+  });
+  return row + 1;
+}
+// 冻结首行 + 开启自动筛选（列表表通用）
+function freezeAndFilter(ws, columns) {
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
 }
 
 function fmtDate(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
@@ -147,6 +213,20 @@ function sheet12Value(e, col) {
   return 0;
 }
 
+// 把 buildSheet12Cols 的列定义转成通用渲染器列（kind 映射到 num/text/seq/money）
+function sheet12RenderCols(cols) {
+  return cols.map((col) => {
+    const title = sheet12Header(col);
+    if (col.kind === 'seq') return { title, kind: 'seq', width: 6 };
+    if (col.kind === 'name') return { title, kind: 'text', width: 12 };
+    if (col.kind === 'note') return { title, kind: 'text', width: 16 };
+    if (col.kind === 'pay_total') return { title, kind: 'money', width: 13 };
+    // 计钱列（type/term 的 pay 字段）= money；其余节数/折算课时 = num
+    const isMoney = (col.kind === 'type' || col.kind === 'term') && col.field === 'pay';
+    return { title, kind: isMoney ? 'money' : 'num', width: isMoney ? 13 : 11 };
+  });
+}
+
 // 从 rows 反推教师详情（年级 / 任教班级 / 任教学科）
 function buildTeacherInfo(rows) {
   const info = new Map();
@@ -172,6 +252,104 @@ function buildTeacherInfo(rows) {
 // 判断某明细表是否被财务报表设置关闭（cfg.sheets[name] === false）
 function sheetDisabled(cfg, name) {
   return !!cfg && cfg.sheets && cfg.sheets[name] === false;
+}
+
+// ===== 封面目录：每张表一句话定位，供财务按顺序读 =====
+// 读表顺序 = 财务审核说明 → 审核层（勾稽→汇总→明细→更正→口径）→ 过程表（附录抽核）。
+const SHEET_DESC = {
+  '财务审核说明': '本区间停课 / 放假 / 补课 / 调课事件清单，及其对计酬的影响',
+  '14_勾稽校验': '明细课酬合计 与 汇总课酬合计 是否一致（第一眼对不对）',
+  '12_财务汇总表': '每位教师一行，金额按「钱的来源」分列',
+  '13_课酬明细': '每节课一行，可追溯来源 / 原教师 / 停课态',
+  '16_课务更正': '本区间生效的更正单（补记 / 扣减）明细',
+  '15_口径参数': '本包使用的单价、系数、折算标准快照',
+  '00_填写说明': '填写说明',
+  '01_基础名单与系数': '教师名单、任教班级与折算系数',
+  '02_普通课时统计': '常规正课按班级的节数与折算课时',
+  '03_早午晚': '早读 / 午练 / 晚读 / 晚晚读 逐日打点',
+  '04_坐班答疑': '答疑 / 晚自习 逐日金额',
+  '05_值日': '值日逐日补贴',
+  '06_周末补课': '节假补课按日期分组',
+  '07_监考课时': '监考折算课时明细',
+  '08_私人定制': '一对一 / 一对二 明细与按教师汇总',
+  '09_竞赛培优': '竞赛 / 培优 明细与按教练汇总',
+  '10_课时汇总': '各教师分周折算课时 + 备课量 + 课时合计',
+  '11_金额汇总': '各教师各类课酬金额合计',
+};
+
+// 封面：抬头 + 区间 + 三个关键数字 + 带超链接的目录
+function fillCover(wb, { fromDate, toDate, term, userName, header, payTotal, teacherCount, balanced, sheetItems }) {
+  const ws = wb.addWorksheet('目录');
+  const linkFont = { name: TOKENS.font, size: 10, underline: true, color: { argb: TOKENS.primaryDark } };
+  const labelFont = { name: TOKENS.font, size: 10, bold: true, color: { argb: TOKENS.primaryDeep } };
+  const center = { vertical: 'middle', horizontal: 'center' };
+  const set = (r, c, v, opts = {}) => {
+    const cell = ws.getCell(r, c);
+    cell.value = v;
+    if (opts.font) cell.font = opts.font;
+    if (opts.align) cell.alignment = { vertical: 'middle', ...opts.align };
+    if (opts.fill) cell.fill = opts.fill;
+  };
+
+  // 标题
+  ws.mergeCells(1, 1, 1, 3);
+  set(1, 1, '课酬财务审核包', { font: { name: TOKENS.font, bold: true, size: 18, color: { argb: TOKENS.primaryDeep } }, align: center });
+  ws.getRow(1).height = 30;
+
+  // 抬头（学校/部门）
+  ws.mergeCells(2, 1, 2, 3);
+  set(2, 1, header || '课程中心', { font: { name: TOKENS.font, bold: true, size: 12, color: { argb: TOKENS.primaryDeep } }, align: center });
+
+  // 基本信息
+  let r = 4;
+  const meta = [
+    ['统计区间', `${fromDate} ~ ${toDate}`],
+    ['学段', term || '常规'],
+    ['填报人', userName || ''],
+    ['生成日期', localDateTimeNow()],
+  ];
+  for (const [k, v] of meta) {
+    set(r, 1, k, { font: labelFont });
+    set(r, 2, v);
+    ws.mergeCells(r, 2, r, 3);
+    r++;
+  }
+
+  // 三个关键数字：课酬总额 / 计酬教师 / 勾稽结论
+  r += 1;
+  const big = { name: TOKENS.font, bold: true, size: 16 };
+  set(r, 1, '课酬总额（元）', { font: labelFont });
+  set(r, 2, payTotal, { font: { ...big, color: { argb: TOKENS.goldInk } } });
+  ws.getCell(r, 2).numFmt = '#,##0.00';
+  set(r, 3, '计酬教师', { font: labelFont, align: center });
+  ws.mergeCells(r + 1, 3, r + 1, 3);
+  set(r + 1, 3, teacherCount, { font: big, align: center });
+  // 勾稽结论色块
+  const ok = balanced;
+  ws.mergeCells(r + 1, 1, r + 1, 2);
+  const verdict = ok ? '✓ 金额勾稽一致' : '✗ 金额勾稽不一致';
+  set(r + 1, 1, verdict, {
+    font: { name: TOKENS.font, bold: true, size: 12, color: { argb: ok ? 'FF2E8B57' : 'FFC0392B' } },
+    fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: ok ? 'FFE7F4EC' : 'FFFBE0E8' } },
+    align: center,
+  });
+  r += 2;
+
+  // 目录表头
+  const heads = ['#', '表', '说明'];
+  heads.forEach((h, i) => set(r, i + 1, h, { font: { name: TOKENS.font, bold: true, color: { argb: TOKENS.onAccent }, size: 10 }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.primary } }, align: center }));
+  r++;
+  sheetItems.forEach((it, i) => {
+    set(r, 1, i + 1, { align: center });
+    // 内部跳转用 HYPERLINK 公式（#'sheet'!A1 是 Excel 原生内部链接语法）。
+    // 不用 { text, hyperlink } 单元格对象——exceljs 会把内部链接误写成 TargetMode=External 的关系，导致点击失效。
+    set(r, 2, { formula: `HYPERLINK("#'${it.name}'!A1","${it.name}")` }, { font: linkFont });
+    set(r, 3, it.desc);
+    r++;
+  });
+
+  ws.columns = [{ width: 5 }, { width: 26 }, { width: 56 }];
+  return ws;
 }
 
 // 主入口：返回 xlsx Buffer
@@ -201,12 +379,21 @@ export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDa
   const s05 = off.has('05_值日') ? null : fillSheet05(wb, { rows, teachers, teacherInfo, fromDate, toDate });
   const jkLastRow = off.has('07_监考课时') ? 0 : fillSheet07(wb, { rows, ctx }).lastRow; // 07 明细区最后一行（含合计）
   if (!off.has('08_私人定制')) fillSheet08(wb, { rows, ctx });
-  const compSummary = off.has('09_竞赛培优') ? null : fillSheet09(wb, { rows, ctx, rowMap });
+  const compSummary = off.has('09_竞赛培优') ? null : fillSheet09(wb, { rows, ctx });
   fillSheet10(wb, { rows, teachers, ctx, jkLastRow, compSummary, s03, off, fromDate, toDate });
   fillSheet11(wb, { teachers, s03, s04, s05, s06, off, ctx });
   const sumRes = fillSheet12(wb, { teachers, fin, rows, ctx, cfg });
   fillSheet13(wb, { allRows, ctx });
-  fillSheet14(wb, { allRows, teachers, fin, sumTotRow: sumRes.totalRow, payColLetter: sumRes.payColLetter, dedupeCount });
+
+  // 明细口径课酬之和（供勾稽表 + 封面共用，与 /financial-check 同口径）
+  let detailPay = 0;
+  for (const r of allRows) {
+    if (r.cancelled) continue;
+    detailPay += computePay(ctx, { ...r, count: r.unit_count ?? 1 }).pay;
+  }
+  detailPay = round2(detailPay);
+  const balanced = detailPay === round2(fin.totals.pay_total);
+  fillSheet14(wb, { allRows, ctx, fin, fromDate, toDate, detailPay, balanced, dedupeCount });
   if (!off.has('16_课务更正')) fillSheet16(wb, { fromDate, toDate });
 
   // 删除被关闭的过程表（审核层 10/11 已被置 0，跨表引用不再依赖这些表）
@@ -214,6 +401,23 @@ export async function buildPayrollPack({ rows, allRows, ctx, fin, fromDate, toDa
     const ws = wb.getWorksheet(name);
     if (ws) wb.removeWorksheet(ws.id);
   }
+
+  // ===== 重排 sheet 顺序：财务审核说明 → 审核层 → 过程表（附录）=====
+  const reviewOrder = ['14_勾稽校验', '12_财务汇总表', '13_课酬明细', '16_课务更正', '15_口径参数'].filter((n) => !off.has(n));
+  const processOrder = ['00_填写说明', '01_基础名单与系数', '02_普通课时统计', '03_早午晚', '04_坐班答疑', '05_值日', '06_周末补课', '07_监考课时', '08_私人定制', '09_竞赛培优', '10_课时汇总', '11_金额汇总'].filter((n) => !off.has(n));
+  const orderedNames = ['财务审核说明', ...reviewOrder, ...processOrder];
+  orderedNames.forEach((name, i) => {
+    const ws = wb.getWorksheet(name);
+    if (ws) ws.orderNo = i + 1; // 封面占 orderNo 0
+  });
+
+  // ===== 封面目录（最后生成，此时勾稽结论已知）=====
+  const cover = fillCover(wb, {
+    fromDate, toDate, term, userName, header: cfg?.header,
+    payTotal: round2(fin.totals.pay_total), teacherCount: teachers.length, balanced,
+    sheetItems: orderedNames.map((name) => ({ name, desc: SHEET_DESC[name] || '' })),
+  });
+  cover.orderNo = 0;
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
@@ -311,14 +515,11 @@ function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
   const num = (v) => Number(v) || 0;
 
   const ws = wb.addWorksheet('财务审核说明');
-  // 排到工作簿最前：现有 sheet 整体后移一位，本表占 orderNo 0。
-  // （exceljs 无 moveWorksheet；模板 00_填写说明 的 orderNo 已是 0，直接设 0 会冲突。）
-  for (const s of wb.worksheets) if (s !== ws) s.orderNo += 1;
-  ws.orderNo = 0;
+  // 顺序由 buildPayrollPack 末尾统一重排（封面→财务审核说明→审核层→过程表），此处不再单独设 orderNo。
 
-  const th = { bold: true, color: { argb: 'FFFFFFFF' }, name: '微软雅黑', size: 11 };
-  const hdrFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2F5597' } };
-  const thin = { style: 'thin', color: { argb: 'FFB0B0B0' } };
+  const th = { bold: true, color: { argb: TOKENS.onAccent }, name: TOKENS.font, size: 11 };
+  const hdrFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.primaryDark } };
+  const thin = { style: 'thin', color: { argb: TOKENS.border } };
   const box = (c) => { c.border = { top: thin, left: thin, bottom: thin, right: thin }; c.alignment = { vertical: 'middle' }; };
   const center = { vertical: 'middle', horizontal: 'center', wrapText: true };
 
@@ -336,14 +537,14 @@ function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
   ws.mergeCells(1, 1, 1, 6);
   const t = ws.getCell(1, 1);
   t.value = '课酬财务审核说明';
-  t.font = { name: '微软雅黑', bold: true, size: 16, color: { argb: 'FF1F3864' } };
+  t.font = { name: '微软雅黑', bold: true, size: 16, color: { argb: TOKENS.primaryDeep } };
   t.alignment = { vertical: 'middle', horizontal: 'center' };
   ws.getRow(1).height = 28;
 
   // ===== 基本信息 =====
   ws.mergeCells(3, 1, 3, 6);
   ws.getCell(3, 1).value = header || '课程中心';
-  ws.getCell(3, 1).font = { name: '微软雅黑', bold: true, size: 12, color: { argb: 'FF1F3864' } };
+  ws.getCell(3, 1).font = { name: '微软雅黑', bold: true, size: 12, color: { argb: TOKENS.primaryDeep } };
   ws.getCell(3, 1).alignment = center;
   ws.getRow(3).height = 20;
 
@@ -356,7 +557,7 @@ function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
   ];
   let mr = 4;
   for (const [k, v] of meta) {
-    set(mr, 1, k, { font: { bold: true, color: { argb: 'FF1F3864' } } });
+    set(mr, 1, k, { font: { bold: true, color: { argb: TOKENS.primaryDeep } } });
     set(mr, 2, v);
     ws.mergeCells(mr, 2, mr, 6);
     mr++;
@@ -365,7 +566,7 @@ function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
   // ===== 校历概览 =====
   mr += 1;
   ws.mergeCells(mr, 1, mr, 6);
-  set(mr, 1, '一、本区间上课日历概览（校历）', { font: { bold: true, size: 12, color: { argb: 'FF1F3864' } } });
+  set(mr, 1, '一、本区间上课日历概览（校历）', { font: { bold: true, size: 12, color: { argb: TOKENS.primaryDeep } } });
   mr++;
   const overview = [
     ['全校停课/放假天数', `${fullOffDays.size} 天`],
@@ -374,7 +575,7 @@ function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
     ['停课影响的正课节数', `${cancelledCore} 节（区间内已取消的常规正课记录）`],
   ];
   for (const [k, v] of overview) {
-    set(mr, 1, k, { border: true, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } }, font: { bold: true } });
+    set(mr, 1, k, { border: true, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.zebra } }, font: { bold: true } });
     set(mr, 2, v, { border: true });
     ws.mergeCells(mr, 2, mr, 6);
     mr++;
@@ -383,7 +584,7 @@ function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
   // ===== 事件清单表头 =====
   mr += 1;
   ws.mergeCells(mr, 1, mr, 6);
-  set(mr, 1, '二、区间内日历事件清单（按日期升序）', { font: { bold: true, size: 12, color: { argb: 'FF1F3864' } } });
+  set(mr, 1, '二、区间内日历事件清单（按日期升序）', { font: { bold: true, size: 12, color: { argb: TOKENS.primaryDeep } } });
   mr++;
   const heads = ['日期', '星期', '年级', '类型', '计酬影响', '备注'];
   heads.forEach((h, i) => set(mr, 1 + i, h, { fill: hdrFill, font: th, align: center, border: true }));
@@ -422,7 +623,7 @@ function fillFinanceNote(wb, { fromDate, toDate, term, userName, header }) {
   // ===== 审核口径要点 =====
   mr += 2;
   ws.mergeCells(mr, 1, mr, 6);
-  set(mr, 1, '三、财务审核口径要点', { font: { bold: true, size: 12, color: { argb: 'FF1F3864' } } });
+  set(mr, 1, '三、财务审核口径要点', { font: { bold: true, size: 12, color: { argb: TOKENS.primaryDeep } } });
   mr++;
   const notes = [
     '1. 本说明仅反映「上课日历」对课酬的影响，最终金额以 12_财务汇总表 / 13_课酬明细 / 14_勾稽校验 为准。',
@@ -1263,7 +1464,7 @@ function fillSheet08(wb, { rows, ctx }) {
 }
 
 // ===== 09 竞赛培优：A~G 明细区逐条 + I~M 按教练汇总区（I教师 J节数 K系数 L总课时 M补贴） =====
-function fillSheet09(wb, { rows, ctx, rowMap }) {
+function fillSheet09(wb, { rows, ctx }) {
   const ws = wb.getWorksheet('09_竞赛培优');
   const recs = rows.filter((r) => !r.cancelled && (r.period_type === '竞赛' || r.period_type === '培优')).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   // 模板明细区 R2~R31（30 行），竞赛记录可能超，先扩行复制样式
@@ -1283,13 +1484,14 @@ function fillSheet09(wb, { rows, ctx, rowMap }) {
     ws.getCell(rowIdx, 7).value = (r.charge_amount != null && r.charge_amount !== '') ? Number(r.charge_amount) : 0;
   }
 
-  // 汇总区 I~M：按教练聚合节数与补贴（I教师名 J节数 K=竞赛系数 L=J*K M=补贴）
+  // 汇总区 I~M：按「教练 × 项目」聚合（竞赛与培优折算系数不同，必须分开计）。
   // 收费课（manual_pay 非空）走手工课酬、折算课时为 0，故 J 节数/L 总课时只累计「不收费课」，
-  // 收费课只进 M 补贴。这样 10 表 G 列（竞赛课时）不会把收费课折算进去。
-  const byTeacher = new Map(); // teacher_id -> { name, count, pay }
+  // 收费课只进 M 补贴。这样 10 表 G 列（竞赛/培优课时）不会把收费课折算进去。
+  const byCoachType = new Map(); // `${teacher_id}|${period_type}` -> { name, type, count, pay }
   for (const r of recs) {
-    if (!byTeacher.has(r.teacher_id)) byTeacher.set(r.teacher_id, { name: r.teacher_name, count: 0, pay: 0 });
-    const t = byTeacher.get(r.teacher_id);
+    const key = `${r.teacher_id}|${r.period_type}`;
+    if (!byCoachType.has(key)) byCoachType.set(key, { name: r.teacher_name, type: r.period_type, count: 0, pay: 0 });
+    const t = byCoachType.get(key);
     const isCharge = r.manual_pay != null && r.manual_pay !== '';
     if (isCharge) {
       // 收费课：只计补贴（manual_pay × unit_count），不计折算节数
@@ -1299,24 +1501,26 @@ function fillSheet09(wb, { rows, ctx, rowMap }) {
       t.count = round1(t.count + (r.unit_count ?? 1));
     }
   }
-  const coaches = [...byTeacher.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  const compRow = rowMap.get('竞赛折算') ?? rowMap.get('竞赛'); // 竞赛折算系数行号（运行时定位）
-  for (let i = 0; i < coaches.length; i++) {
+  // 同一教练先按名字排，再按项目排（竞赛在前、培优在后），同名两行相邻
+  const coachRows = [...byCoachType.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh') || a.type.localeCompare(b.type, 'zh'));
+  for (let i = 0; i < coachRows.length; i++) {
     const rowIdx = 2 + i; // 汇总区与明细区同起始行 R2 起（模板结构如此）
-    const c = coaches[i];
+    const c = coachRows[i];
+    // K 列系数：直接写该项目的折算系数（竞赛 2.0、培优 1.5），不再统一引用「竞赛折算」行
+    const coef = ctx.periodTypeCoefs.get(c.type) ?? 1;
     ws.getCell(rowIdx, 9).value = c.name;   // I 教师
     ws.getCell(rowIdx, 10).value = c.count; // J 节数
-    ws.getCell(rowIdx, 11).value = { formula: `'15_口径参数'!$C$${compRow}` }; // K 折算系数
+    ws.getCell(rowIdx, 11).value = coef;    // K 折算系数（按项目）
     ws.getCell(rowIdx, 12).value = { formula: `J${rowIdx}*K${rowIdx}` }; // L 总课时
     ws.getCell(rowIdx, 13).value = c.pay;   // M 补贴（收费课金额汇总）
   }
-  // 合计行：教练数超过模板 10 行(R2~R11)时，把合计行下移；否则清掉多余预置行
+  // 合计行：教练×项目数超过模板 10 行(R2~R11)时，把合计行下移；否则清掉多余预置行
   const TPL_SUMMARY_ROWS = 10;
-  const sumRow = 2 + Math.max(coaches.length, 0);
+  const sumRow = 2 + Math.max(coachRows.length, 0);
   const tot = ws.getRow(12); // 模板合计行 R12
-  if (coaches.length <= TPL_SUMMARY_ROWS) {
+  if (coachRows.length <= TPL_SUMMARY_ROWS) {
     // 清空 R(2+n)~R11 的预置汇总行
-    for (let r = 2 + coaches.length; r <= 11; r++) {
+    for (let r = 2 + coachRows.length; r <= 11; r++) {
       ws.getCell(r, 9).value = null;
       ws.getCell(r, 10).value = null;
       ws.getCell(r, 11).value = null;
@@ -1324,11 +1528,11 @@ function fillSheet09(wb, { rows, ctx, rowMap }) {
       ws.getCell(r, 13).value = null;
     }
   }
-  // 合计行始终在 R12（教练 ≤10 时够用；>10 时本实现截断，够用）
+  // 合计行始终在 R12（教练×项目 ≤10 时够用；>10 时本实现截断，够用）
   tot.getCell('I').value = '合计';
-  tot.getCell('J').value = { formula: `SUM(J2:J${Math.max(11, 1 + coaches.length)})` };
-  tot.getCell('L').value = { formula: `SUM(L2:L${Math.max(11, 1 + coaches.length)})` };
-  tot.getCell('M').value = { formula: `SUM(M2:M${Math.max(11, 1 + coaches.length)})` };
+  tot.getCell('J').value = { formula: `SUM(J2:J${Math.max(11, 1 + coachRows.length)})` };
+  tot.getCell('L').value = { formula: `SUM(L2:L${Math.max(11, 1 + coachRows.length)})` };
+  tot.getCell('M').value = { formula: `SUM(M2:M${Math.max(11, 1 + coachRows.length)})` };
   void sumRow;
 
   // ===== 右侧「按学生收费」区（N/O 列）：每个学生一行，金额 = 各次收费课 charge_amount 按学生人数均摊后累计 =====
@@ -1366,8 +1570,8 @@ function fillSheet09(wb, { rows, ctx, rowMap }) {
     ws.getCell(feeTotRow, O_COL).value = { formula: `SUM(O3:O${2 + feeStudents.length})` };
   }
 
-  // 返回汇总区教练行范围（R2 ~ R(1+coaches.length)），供 10 表 G 列引用 I 列教练名 → L 列折算课时。
-  return { coachesLastRow: 1 + coaches.length };
+  // 返回汇总区教练行范围（R2 ~ R(1+教练×项目数)），供 10 表 G 列引用 I 列教练名 → L 列折算课时。
+  return { coachesLastRow: 1 + coachRows.length };
 }
 
 // ===== 备课量自动计算（月备课工作量） =====
@@ -1644,72 +1848,45 @@ function fillSheet11(wb, { teachers, s03, s04, s05, s06, off, ctx }) {
   }
 }
 
-// ===== 12 财务汇总表：直接填值（审核层核心），列由系统字典动态生成 =====
+// ===== 12 财务汇总表：数据驱动重建（删模板底稿，摆脱预置 56 行/45 列）=====
 function fillSheet12(wb, { teachers, fin, rows, ctx, cfg }) {
-  const ws = wb.getWorksheet('12_财务汇总表');
-  const { cols, colCount } = buildSheet12Cols(ctx, rows);
-  const TPL_CAPACITY = 56; // 模板预置 56 行（R2~R57），合计行 R58
+  const old = wb.getWorksheet('12_财务汇总表');
+  if (old) wb.removeWorksheet(old.id);
+  const ws = wb.addWorksheet('12_财务汇总表');
 
-  // 1) 表头行：动态写列标题（模板 12 表无合并单元格，直接覆盖 R1）
-  const head = ws.getRow(1);
-  cols.forEach((col, i) => {
-    const cell = head.getCell(i + 1);
-    cell.value = sheet12Header(col);
-    styleHeader(cell); // 统一深蓝底白字加粗
-  });
+  const { cols } = buildSheet12Cols(ctx, rows);
+  const renderCols = sheet12RenderCols(cols);
 
-  // 清掉模板 12 表超出动态列的残留列（表头 + 数据区 + 合计行）
-  // 模板预置 45 列，动态列可能更少（非规时段无数据时不生成对应列），需清尾。
-  const TPL_COLS = 45;
-  if (colCount < TPL_COLS) {
-    clearRange(ws, 1, colName(colCount + 1), ws.rowCount, colName(TPL_COLS));
-  }
+  // 表头
+  let r = renderHeader(ws, 1, renderCols);
 
-  // 2) 数据行：教师数超模板容量则先插入差额行
-  if (teachers.length > TPL_CAPACITY) {
-    const extra = teachers.length - TPL_CAPACITY;
-    ws.insertRows(2 + TPL_CAPACITY, Array.from({ length: extra }, () => []), 'i');
-    const srcRow = 2 + TPL_CAPACITY - 1;
-    for (let k = 0; k < extra; k++) copyRowStyle(ws, srcRow, 2 + TPL_CAPACITY + k, 'A', colName(colCount));
-  }
-
+  // 数据行（斑马纹）
   teachers.forEach((e, i) => {
-    const rowIdx = 2 + i;
-    cols.forEach((col, j) => {
+    const values = cols.map((col, j) => {
       let v = sheet12Value(e, col);
       if (col.kind === 'seq') v = i + 1;
-      const cell = ws.getCell(rowIdx, j + 1);
-      cell.value = v;
-      // 数值列统一 2 位小数显示（节数/折算课时/金额都可能带小数，如一对一 0.67 次、金额 268）
-      if (col.kind !== 'seq' && col.kind !== 'name' && col.kind !== 'note' && typeof v === 'number') {
-        cell.numFmt = '0.00';
-      }
+      return v;
     });
+    renderRow(ws, r, renderCols, values, { zebra: i % 2 === 1 });
+    r++;
   });
 
-  const lastDataRow = 1 + teachers.length;
-  const TOTAL_ROW = lastDataRow + 1;
-
-  // 清空超出实际教师数的预置数据行
-  if (teachers.length < TPL_CAPACITY) {
-    clearRange(ws, lastDataRow + 1, 'A', 2 + TPL_CAPACITY - 1, colName(colCount));
-  }
-
-  // 3) 合计行：数值列写 SUM 公式（seq/name/note 列除外）
-  const tot = ws.getRow(TOTAL_ROW);
-  let payColLetter = null;
+  // 合计行：数值列写 SUM 公式，name/note 留空
+  const totalRow = r;
+  const sumCols = [];
+  const fixed = {};
   cols.forEach((col, i) => {
-    const letter = colName(i + 1);
-    const tc = tot.getCell(letter);
-    if (col.kind === 'seq') tc.value = '合计';
-    else if (col.kind === 'name' || col.kind === 'note') tc.value = '';
-    else tc.value = { formula: `SUM(${letter}2:${letter}${lastDataRow})` };
-    styleTotal(tc); // 合计行浅蓝底加粗，突出重点
-    if (col.kind === 'pay_total') payColLetter = letter; // 记录课酬合计列字母，供 14 表勾稽引用
+    if (col.kind !== 'seq' && col.kind !== 'name' && col.kind !== 'note') sumCols.push(i);
+    else fixed[i] = col.kind === 'seq' ? '合计' : '';
   });
+  renderTotal(ws, totalRow, renderCols, { sumCols, fixed });
+  r = totalRow + 1;
 
-  // 4) 签字栏 + 备注：财务报表设置里的默认姓名 / 抬头 / 备注文字，追加在合计行之后
-  let r = TOTAL_ROW + 2;
+  // 冻结 + 筛选
+  freezeAndFilter(ws, renderCols);
+
+  // 签字栏 + 备注
+  r += 1;
   const sign = cfg || {};
   const signs = [
     ['制表人（教务员）：', sign.sign_maker || ''],
@@ -1731,73 +1908,161 @@ function fillSheet12(wb, { teachers, fin, rows, ctx, cfg }) {
     }
   }
 
-  return { totalRow: TOTAL_ROW, payColLetter };
+  return { totalRow };
 }
 
-// ===== 13 课酬明细：逐条一行（含停课/代课/原教师/状态），与 /export 同口径 =====
+// ===== 13 课酬明细：数据驱动重建（逐条一行，摆脱预置 30 行）=====
 function fillSheet13(wb, { allRows, ctx }) {
-  const ws = wb.getWorksheet('13_课酬明细');
-  // 模板预置 31 行（R2~R31），明细通常远多于此，需先扩行并复制样式，否则超出行无边框/填充
-  const START = 2;
-  const TPL_CAPACITY = 30; // R2~R31
-  ensureRows(ws, START, allRows.length, TPL_CAPACITY, 'L');
+  const old = wb.getWorksheet('13_课酬明细');
+  if (old) wb.removeWorksheet(old.id);
+  const ws = wb.addWorksheet('13_课酬明细');
+
+  const cols = [
+    { title: '日期', kind: 'date', width: 11 },
+    { title: '教师', kind: 'text', width: 12 },
+    { title: '班级', kind: 'text', width: 14 },
+    { title: '学科', kind: 'text', width: 8 },
+    { title: '节次', kind: 'text', width: 6 },
+    { title: '类型', kind: 'text', width: 10 },
+    { title: '时段', kind: 'text', width: 10 },
+    { title: '来源', kind: 'text', width: 9 },
+    { title: '原教师', kind: 'text', width: 10 },
+    { title: '状态', kind: 'text', width: 8 },
+    { title: '折算课时', kind: 'num', width: 9 },
+    { title: '课酬(元)', kind: 'money', width: 10 },
+  ];
+  let r = renderHeader(ws, 1, cols);
 
   const srcLabel = { schedule: '课表', adjust: '代课/调课', extra: '加课', qna: '申报', course: '个人课务' };
-  allRows.forEach((r, i) => {
-    const rowIdx = 2 + i;
+  allRows.forEach((row, i) => {
     let weighted = 0, pay = 0;
-    if (!r.cancelled) {
-      const w = computePay(ctx, { ...r, count: r.unit_count ?? 1 });
+    if (!row.cancelled) {
+      const w = computePay(ctx, { ...row, count: row.unit_count ?? 1 });
       weighted = w.weighted; pay = w.pay;
     }
-    // 日期写真日期对象（模板 c1 已带 yyyy-mm-dd 格式）；节次写字符串，避免被日期格式误渲染成 1900-xx-xx
-    const dateCell = ws.getCell(rowIdx, 1);
-    dateCell.value = utcDate(r.date);
-    dateCell.numFmt = STYLE.DATE_FMT;
-    ws.getColumn(1).width = STYLE.DATE_WIDTH;
-    const vals = [
-      r.teacher_name, r.class_name, r.subject ?? '', r.period_no > 0 ? String(r.period_no) : '—',
-      r.period_type, r.term, srcLabel[r.source] || r.source,
-      (r.source === 'adjust' ? r.parent_teacher_name : '') || '',
-      r.cancelled ? '已停课' : '', round2(weighted), round2(pay),
+    const values = [
+      utcDate(row.date),
+      row.teacher_name, row.class_name, row.subject ?? '', row.period_no > 0 ? String(row.period_no) : '—',
+      row.period_type, row.term, srcLabel[row.source] || row.source,
+      (row.source === 'adjust' ? row.parent_teacher_name : '') || '',
+      row.cancelled ? '已停课' : '', round2(weighted), round2(pay),
     ];
-    for (let j = 0; j < vals.length; j++) ws.getCell(rowIdx, j + 2).value = vals[j];
+    renderRow(ws, r, cols, values, { zebra: i % 2 === 1 });
+    r++;
   });
+
+  // 合计行：金额/折算课时求和
+  const totalRow = r;
+  renderTotal(ws, totalRow, cols, { sumCols: [10, 11] });
+  freezeAndFilter(ws, cols);
 }
 
-// ===== 14 勾稽校验：按实际行数重写引用范围 =====
-function fillSheet14(wb, { allRows, teachers, fin, sumTotRow, payColLetter, dedupeCount }) {
-  const ws = wb.getWorksheet('14_勾稽校验');
-  const detailLast = 1 + allRows.length;  // 13 表最后数据行
-  const set = (cell, val) => { ws.getCell(cell).value = val; };
+// ===== 14 勾稽校验：纯 JS 值填充（不依赖跨表 SUMIF / IF 公式）=====
+// 财务第一眼看的表：明细课酬之和 是否等于 汇总课酬合计，附按来源/年级/学科交叉汇总。
+// 值全部由 fin.totals 与 allRows 遍历算出，与 /financial-check 端点同口径，天然对平。
+function fillSheet14(wb, { allRows, ctx, fin, fromDate, toDate, detailPay, balanced, dedupeCount }) {
+  // 删除模板原表，重建为数据驱动表
+  const old = wb.getWorksheet('14_勾稽校验');
+  if (old) wb.removeWorksheet(old.id);
+  const ws = wb.addWorksheet('14_勾稽校验');
 
-  set('B4', { formula: `SUM('13_课酬明细'!$L$2:$L$${detailLast})` });
-  // 12 表课酬合计列随动态列生成而变化，用传入的列字母（不再写死 AR）
-  set('B5', { formula: `'12_财务汇总表'!${payColLetter}${sumTotRow}` });
-  set('B6', { formula: 'IF(B4=B5,"✓ 一致","✗ 不一致")' });
+  const summaryPay = round2(fin.totals.pay_total);
+  const diff = round2(detailPay - summaryPay);
+  const set = (r, c, v, opts = {}) => {
+    const cell = ws.getCell(r, c);
+    cell.value = v;
+    if (opts.font) cell.font = { name: TOKENS.font, size: 10, ...opts.font };
+    if (opts.fill) cell.fill = opts.fill;
+    if (opts.align) cell.alignment = { vertical: 'middle', ...opts.align };
+    if (opts.bold) cell.font = { name: TOKENS.font, size: 10, bold: true, ...(opts.font || {}) };
+    if (opts.numFmt) cell.numFmt = opts.numFmt;
+    cell.border = { top: { style: 'thin', color: { argb: TOKENS.border } }, left: { style: 'thin', color: { argb: TOKENS.border } }, bottom: { style: 'thin', color: { argb: TOKENS.border } }, right: { style: 'thin', color: { argb: TOKENS.border } } };
+  };
+  const section = (r, text) => {
+    ws.mergeCells(r, 1, r, 3);
+    set(r, 1, text, { bold: true, font: { size: 12, color: { argb: TOKENS.primaryDeep } } });
+    return r + 1;
+  };
+  const kv = (r, k, v, opts = {}) => { set(r, 1, k, { bold: true }); ws.mergeCells(r, 2, r, 3); set(r, 2, v, opts); return r + 1; };
+  const kvMoney = (r, k, v) => { set(r, 1, k); set(r, 2, v, { numFmt: '#,##0.00' }); set(r, 3, '元', { font: { color: { argb: TOKENS.goldInk } } }); return r + 1; };
 
-  // 二、按类型金额小计（逐行找「按类型·X」标题，覆盖公式）
-  for (let r = 1; r <= ws.rowCount; r++) {
-    const v = ws.getCell(r, 1).value;
-    if (typeof v === 'string' && v.startsWith('按类型·')) {
-      const t = v.replace('按类型·', '').replace('(元)', '');
-      set(`B${r}`, { formula: `SUMIF('13_课酬明细'!$F$2:$F$${detailLast},"${t}",'13_课酬明细'!$L$2:$L$${detailLast})` });
-    }
-    if (typeof v === 'string' && (v === '高一' || v === '高二' || v === '高三')) {
-      set(`B${r}`, { formula: `SUMIF('13_课酬明细'!$C$2:$C$${detailLast},"*${v}*",'13_课酬明细'!$L$2:$L$${detailLast})` });
-    }
+  let r = 1;
+  // 标题
+  ws.mergeCells(r, 1, r, 3);
+  set(r, 1, '课酬勾稽校验', { bold: true, font: { size: 16, color: { argb: TOKENS.primaryDeep } } });
+  ws.getRow(r).height = 26;
+  r += 2;
+  r = kv(r, '统计区间', `${fromDate} ~ ${toDate}`);
+  r = kv(r, '生成时间', localDateTimeNow());
+  r += 1;
+
+  // 一、金额勾稽
+  r = section(r, '一、金额勾稽（明细 = 汇总）');
+  r = kvMoney(r, '明细逐条课酬之和', detailPay);
+  r = kvMoney(r, '汇总课酬合计', summaryPay);
+  // 结论色块
+  const verdict = balanced ? '✓ 一致' : '✗ 不一致';
+  set(r, 1, '结论', { bold: true });
+  set(r, 2, balanced ? (diff === 0 ? '✓ 明细 = 汇总，金额对平' : `✓ 一致`) : `差额 ${diff} 元，请核对明细与汇总`, {
+    bold: true,
+    font: { size: 12, color: { argb: balanced ? 'FF2E8B57' : 'FFC0392B' } },
+    fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: balanced ? 'FFE7F4EC' : 'FFFBE0E8' } },
+  });
+  ws.mergeCells(r, 2, r, 3);
+  r += 2;
+
+  // 二、按课酬来源小计（计钱类型）
+  r = section(r, '二、按课酬来源小计（计钱）');
+  const srcRows = [];
+  for (const t of fin.typeColumns) {
+    const pay = round2(fin.totals.typePays[t]);
+    if (pay) srcRows.push([`${t}（按次计酬）`, pay]);
   }
-  void teachers; void fin;
-  // 去重提示：导出时对「同天多次答疑/晚自习」做了兜底去重（保留金额最高、答疑优先），在此说明
+  for (const t of fin.termColumns) {
+    const pay = round2(fin.totals.termPays[t]);
+    if (pay) srcRows.push([`${t}（非规时段）`, pay]);
+  }
+  // 手工课酬类型
+  for (const t of fin.manualColumns) {
+    const pay = round2(fin.totals.manualPays[t]);
+    if (pay) srcRows.push([`${t}（手工课酬）`, pay]);
+  }
+  if (srcRows.length === 0) {
+    r = kv(r, '（无计钱课务）', '');
+  } else {
+    for (const [k, v] of srcRows) r = kvMoney(r, k, v);
+  }
+  r += 1;
+
+  // 三、按年级 / 学科交叉汇总
+  const byGrade = new Map();
+  const bySubject = new Map();
+  for (const rr of allRows) {
+    if (rr.cancelled) continue;
+    const { pay } = computePay(ctx, { ...rr, count: rr.unit_count ?? 1 });
+    if (!pay) continue;
+    const g = rr.class_grade || '未分年级';
+    const s = rr.subject || '未填学科';
+    byGrade.set(g, round2((byGrade.get(g) || 0) + pay));
+    bySubject.set(s, round2((bySubject.get(s) || 0) + pay));
+  }
+  r = section(r, '三、按年级小计（金额）');
+  for (const [g, v] of [...byGrade.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'))) r = kvMoney(r, g, v);
+  r += 1;
+  r = section(r, '四、按学科小计（金额）');
+  for (const [s, v] of [...bySubject.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'))) r = kvMoney(r, s, v);
+  r += 1;
+
+  // 去重提示
   if (dedupeCount > 0) {
-    // 在「说明」行（R24）追加提示，若说明行内容已被模板占用则直接覆盖
-    for (let r = 1; r <= ws.rowCount; r++) {
-      const v = ws.getCell(r, 1).value;
-      if (typeof v === 'string' && v.trim() === '说明') {
-        ws.getCell(r, 2).value = `明细行数超出 31 行时需扩展引用范围。本次导出已自动去重 ${dedupeCount} 条「同天多次答疑/晚自习」重复计酬（保留答疑优先、金额最高的一条）。`;
-      }
-    }
+    ws.mergeCells(r, 1, r, 3);
+    set(r, 1, `说明：本次导出已自动去重 ${dedupeCount} 条「同天多次答疑/晚自习」重复计酬（保留答疑优先、金额最高的一条）。`, {
+      font: { italic: true, color: { argb: 'FF888888' } },
+    });
   }
+
+  ws.columns = [{ width: 26 }, { width: 22 }, { width: 8 }];
+  return { detailPay, summaryPay, balanced };
 }
 
 // ===== 15 口径参数：从系统字典写值 + 返回「项目名 → 行号」映射 =====
@@ -1868,9 +2133,9 @@ function fillSheet15(wb, { ctx }) {
 function fillSheet16(wb, { fromDate, toDate }) {
   const ws = wb.addWorksheet('16_课务更正');
   // 表头样式
-  const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2F5597' } };
+  const headerFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.primaryDark } };
   const headerFont = { bold: true, color: { argb: 'FFFFFFFF' } };
-  const thinBorder = { style: 'thin', color: { argb: 'FF000000' } };
+  const thinBorder = { style: 'thin', color: { argb: TOKENS.border } };
   const border = { top: thinBorder, left: thinBorder, bottom: thinBorder, right: thinBorder };
 
   // 查询：生效日期落在区间内的已生效更正单

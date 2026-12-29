@@ -209,6 +209,7 @@ a:hover { color: var(--primary-hover); }
   display: flex; align-items: center; justify-content: center;
   font-size: 15px;
 }
+.sidebar .brand .mark-grid { display: block; flex-shrink: 0; border-radius: 7px; }
 .sidebar .brand .name { font-size: 16px; font-weight: 600; color: var(--text); }
 .sidebar .brand .sub { font-size: 11px; color: var(--muted); }
 
@@ -231,17 +232,6 @@ a:hover { color: var(--primary-hover); }
 .sidebar nav a.active .dot { opacity: 1; background: var(--primary); }
 
 /* 主题切换 */
-.theme-switch { padding: 12px 16px; border-top: 1px solid var(--border); }
-.theme-switch-label { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 6px; }
-.theme-seg { display: flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; }
-.theme-seg-btn {
-  flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px;
-  border: none; background: transparent; padding: 6px 4px; font-size: 12px; color: var(--text-soft);
-  border-radius: 6px; cursor: pointer; transition: background 0.12s, color 0.12s;
-}
-.theme-seg-btn.on { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(23,24,28,0.06); }
-.theme-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-
 .sidebar .user-box {
   padding: 14px 18px;
   border-top: 1px solid var(--border);
@@ -264,7 +254,8 @@ a:hover { color: var(--primary-hover); }
 .main { flex: 1; padding: 26px 32px 40px; min-width: 0; }
 
 .page-head { margin-bottom: 20px; }
-.page-title { font-size: 20px; font-weight: 700; margin: 0 0 3px; letter-spacing: -0.01em; }
+/* 页标题：宋体大标题（签名字体），只在大标题用，克制 */
+.page-title { font-family: "Songti SC", "Noto Serif SC", "STSong", serif; font-size: 22px; font-weight: 700; margin: 0 0 3px; letter-spacing: 0.01em; }
 .page-sub { color: var(--muted); font-size: 13px; margin: 0; }
 
 /* ============ 卡片 ============ */

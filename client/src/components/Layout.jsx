@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import QRCode from 'qrcode';
 import api from '../api.js';
@@ -57,14 +57,6 @@ export default function Layout({ user, onLogout }) {
   const showApplications = isAdmin || isGradeLeader;
   const [scanQr, setScanQr] = useState(null);
   const [scanUrl, setScanUrl] = useState('');
-  const [theme, setTheme] = useState(() => localStorage.getItem('edu_theme') || 'mo');
-
-  // 主题初始化 + 切换（data-theme 挂 documentElement，纯前端）
-  useEffect(() => {
-    if (theme === 'findeck') document.documentElement.setAttribute('data-theme', 'findeck');
-    else document.documentElement.removeAttribute('data-theme');
-    localStorage.setItem('edu_theme', theme);
-  }, [theme]);
 
   // 生成扫码登录二维码：当前登录用户生成一次性 code，手机扫码直达登录
   const openScan = async () => {
@@ -82,7 +74,16 @@ export default function Layout({ user, onLogout }) {
     <div className="layout">
       <aside className="sidebar">
         <div className="brand">
-          <div className="mark">教</div>
+          <svg className="mark-grid" viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">
+            {/* 周×节次网格纹：课表是教务的核心器物，用它做身份图形 */}
+            <rect x="3" y="3" width="18" height="18" rx="2" fill="var(--primary)" />
+            <g fill="var(--on-accent)">
+              <rect x="6" y="6" width="2" height="2" /><rect x="9" y="6" width="2" height="2" /><rect x="12" y="6" width="2" height="2" /><rect x="15" y="6" width="2" height="2" />
+              <rect x="6" y="9" width="2" height="2" /><rect x="12" y="9" width="2" height="2" /><rect x="15" y="9" width="2" height="2" />
+              <rect x="6" y="12" width="2" height="2" /><rect x="9" y="12" width="2" height="2" /><rect x="12" y="12" width="2" height="2" /><rect x="15" y="12" width="2" height="2" />
+              <rect x="9" y="15" width="2" height="2" /><rect x="12" y="15" width="2" height="2" /><rect x="15" y="15" width="2" height="2" />
+            </g>
+          </svg>
           <div>
             <div className="name">教务管理</div>
             <div className="sub">课程中心</div>
@@ -101,17 +102,6 @@ export default function Layout({ user, onLogout }) {
             </React.Fragment>
           ))}
         </nav>
-        <div className="theme-switch">
-          <span className="theme-switch-label">主题</span>
-          <div className="theme-seg">
-            <button className={`theme-seg-btn ${theme === 'mo' ? 'on' : ''}`} onClick={() => setTheme('mo')}>
-              <span className="theme-dot" style={{ background: '#167d6f' }} />墨绿
-            </button>
-            <button className={`theme-seg-btn ${theme === 'findeck' ? 'on' : ''}`} onClick={() => setTheme('findeck')}>
-              <span className="theme-dot" style={{ background: '#499933' }} />清新绿
-            </button>
-          </div>
-        </div>
         <div className="user-box">
           <div className="who">
             <span className="avatar">{initial}</span>
