@@ -270,6 +270,16 @@ a:hover { color: var(--primary-hover); }
 .card h3 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
 .card .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .card .card-head h3 { margin: 0; }
+/* 卡片标题身份锚点：墨绿小竖条，呼应网格纹 logo，给卡片一个视觉起点 */
+.card .card-head h3::before {
+  content: '';
+  display: inline-block;
+  width: 3px; height: 14px;
+  margin-right: 8px;
+  border-radius: 2px;
+  background: var(--primary);
+  vertical-align: -2px;
+}
 
 /* 教学业绩：年级折叠卡片头（可点击） */
 .grade-head { user-select: none; }
@@ -287,7 +297,7 @@ th {
   white-space: nowrap;
 }
 tbody tr:last-child td { border-bottom: none; }
-tbody tr:hover td { background: var(--bg); }
+tbody tr:hover td { background: var(--primary-050); }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td .strong { font-weight: 600; }
 
@@ -591,7 +601,7 @@ tr.row-fail:hover td { background: var(--danger-soft); }
 
 
 /* ============ 统计卡片行 ============ */
-.stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
+.stat-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 16px; }
 .stat-card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -1405,7 +1415,6 @@ a.stat-card:hover { border-color: var(--primary-300); color: var(--text); }
   .sidebar .user-box { border-top: none; padding: 8px 14px; }
   .main { padding: 18px 16px 32px; }
   .form-grid { grid-template-columns: 1fr; }
-  .stat-row { grid-template-columns: 1fr 1fr; }
   .schedule-grid { grid-template-columns: 40px repeat(7, 1fr); grid-template-rows: 26px; grid-auto-rows: 48px; gap: 2px; }
   .schedule-grid .cell { padding: 2px 3px; gap: 1px; }
   .schedule-grid .sch .sub { font-size: 11px; }
@@ -2776,8 +2785,8 @@ label.check input { width: auto; margin: 0; cursor: pointer; }
   gap: 12px; color: var(--muted);
 }
 
-/* ===== 工作台：待办计数卡（琥珀金，取代原环形图）===== */
-.todo-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px 16px; }
+/* ===== 工作台/监控：待办计数卡（琥珀金，取代原环形图）===== */
+.todo-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; padding: 14px 16px; }
 .todo-count-item {
   display: flex; flex-direction: column; align-items: center; gap: 6px;
   padding: 16px 8px; border: 1px solid var(--border); border-radius: 8px;
@@ -2811,4 +2820,16 @@ label.check input { width: auto; margin: 0; cursor: pointer; }
 
 @media (max-width: 1100px) {
   .dash-home { grid-template-columns: 1fr; }
+}
+
+/* ===== 全局焦点可见性（键盘导航统一焦点环，鼠标点击不显示）===== */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* 已有自定义焦点环的组件，避免双重描边 */
+.btn:focus-visible,
+.switch input:focus-visible + .switch-track {
+  outline: none;
 }

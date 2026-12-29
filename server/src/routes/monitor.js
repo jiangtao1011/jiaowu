@@ -12,6 +12,12 @@ function localDate() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+// Date -> YYYY-MM-DD
+function fmtDate(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 // 某日期是周几（1=周一 … 7=周日）
 function dowOf(dateStr) {
   const d = new Date(`${dateStr}T00:00:00`);
@@ -74,6 +80,115 @@ function parseCounts(raw) {
 function monitorItems() {
   return db.prepare('SELECT id, grade, period_type, enabled, counts FROM monitor_items').all()
     .map((r) => ({ id: r.id, grade: r.grade, period_type: r.period_type, enabled: !!r.enabled, counts: parseCounts(r.counts) }));
+}
+
+// ===== 单日聚合（供 /daily 与 /trend 共用）=====
+// 返回该日的完整监控结果：matrix（含异常判定）+ unconfigured + summary。
+// 判定逻辑与旧 /daily 完全一致，只是抽出来复用。
+function computeDayAgg(date) {
+  const dow = dowOf(date);
+  const { rows: calRows, skipAll } = calendarFor(date);
+
+  const rows = db.prepare(`
+    SELECT grade, period_type, status, SUM(period_count) AS cnt
+    FROM qna_lessons
+    WHERE date = ?
+    GROUP BY grade, period_type, status`).all(date);
+
+  const agg = new Map();
+  const key = (g, t) => `${g}|${t}`;
+  for (const r of rows) {
+    const k = key(r.grade ?? '', r.period_type);
+    if (!agg.has(k)) {
+      agg.set(k, { grade: r.grade ?? '', period_type: r.period_type, pending: 0, grade_approved: 0, approved: 0, rejected: 0, withdrawn: 0 });
+    }
+    const e = agg.get(k);
+    const c = round1(r.cnt);
+    if (e[r.status] != null) e[r.status] = round1(e[r.status] + c);
+  }
+
+  const items = monitorItems();
+  const matrix = [];
+  const unconfigured = [];
+  let missingCount = 0, overCount = 0, pendingItems = 0, rejectedItems = 0;
+
+  for (const it of items) {
+    const k = key(it.grade, it.period_type);
+    const expected = it.enabled ? (it.counts.get(dow) ?? 0) : 0;
+    const a = agg.get(k);
+    const actual = a ? round1(a.pending + a.grade_approved + a.approved) : 0;
+
+    if (!it.enabled) {
+      if (a && (a.pending || a.grade_approved || a.approved || a.rejected || a.withdrawn)) {
+        matrix.push({
+          grade: it.grade, period_type: it.period_type,
+          expected: 0, actual,
+          pending: a.pending, grade_approved: a.grade_approved, approved: a.approved,
+          rejected: a.rejected, withdrawn: a.withdrawn,
+          diff: 0, status: 'disabled',
+        });
+        if (a) { pendingItems += Math.round(a.pending) + Math.round(a.grade_approved); rejectedItems += Math.round(a.rejected); }
+      }
+      continue;
+    }
+
+    if (expected > 0 || (a && (a.pending || a.grade_approved || a.approved || a.rejected || a.withdrawn))) {
+      let status = 'normal';
+      let diff = 0;
+      if (expected > 0) {
+        diff = round1(actual - expected);
+        if (skipAll) {
+          status = 'holiday';
+        } else if (diff < 0) {
+          status = 'missing';
+          missingCount++;
+        } else if (diff > 0) {
+          status = 'over';
+          overCount++;
+        }
+      } else if (actual > 0) {
+        status = 'unconfigured';
+        overCount++;
+      }
+      if (a) { pendingItems += Math.round(a.pending) + Math.round(a.grade_approved); rejectedItems += Math.round(a.rejected); }
+      matrix.push({
+        grade: it.grade, period_type: it.period_type,
+        expected: round1(expected), actual,
+        pending: a ? round1(a.pending) : 0,
+        grade_approved: a ? round1(a.grade_approved) : 0,
+        approved: a ? round1(a.approved) : 0,
+        rejected: a ? round1(a.rejected) : 0,
+        withdrawn: a ? round1(a.withdrawn) : 0,
+        diff, status,
+      });
+    }
+  }
+
+  const configuredKeys = new Set(items.map((it) => key(it.grade, it.period_type)));
+  for (const [k, a] of agg) {
+    const [g, t] = k.split('|');
+    if (!configuredKeys.has(k)) {
+      unconfigured.push({ grade: g, period_type: t, actual: round1(a.pending + a.grade_approved + a.approved), pending: round1(a.pending), grade_approved: round1(a.grade_approved), approved: round1(a.approved), rejected: round1(a.rejected), withdrawn: round1(a.withdrawn) });
+    }
+  }
+
+  matrix.sort((x, y) => (x.grade === y.grade ? x.period_type.localeCompare(y.period_type, 'zh') : (gradeRank(x.grade) - gradeRank(y.grade)) || x.grade.localeCompare(y.grade, 'zh')));
+  unconfigured.sort((x, y) => (x.grade === y.grade ? x.period_type.localeCompare(y.period_type, 'zh') : (gradeRank(x.grade) - gradeRank(y.grade)) || x.grade.localeCompare(y.grade, 'zh')));
+
+  return {
+    date, day_of_week: dow,
+    calendar: calRows,
+    skip_all: skipAll,
+    matrix,
+    unconfigured,
+    summary: {
+      expected_items: matrix.filter((m) => m.expected > 0).length,
+      missing: missingCount,
+      over: overCount,
+      pending: pendingItems,
+      rejected: rejectedItems,
+    },
+  };
 }
 
 // ===== 元数据：年级 + 可监控类型 =====
@@ -143,120 +258,60 @@ router.put('/templates', roleRequired(...DIRECTOR_ROLES), (req, res) => {
 });
 
 // ===== 当日监控视图 =====
-// 实报实时从 qna_lessons 聚合（date = 选中日），按 (grade, period_type) 分组、按 status 细分。
 router.get('/daily', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
   const raw = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : localDate();
-  const date = raw;
-  const dow = dowOf(date);
-  const { rows: calRows, skipAll } = calendarFor(date);
+  return res.json({ ok: true, data: computeDayAgg(raw) });
+});
 
-  // 当天申报按 (grade, period_type) 分组的状态细分 + 有效节数
-  const rows = db.prepare(`
-    SELECT grade, period_type, status, SUM(period_count) AS cnt
-    FROM qna_lessons
-    WHERE date = ?
-    GROUP BY grade, period_type, status`).all(date);
+// ===== 范围趋势：一段时间内的漏报/多报排行 + 逐日时间线 =====
+// 供「倒查问题」：选起止日期，看每个「年级×类型」累计漏报/多报了多少，点开看逐日分布。
+router.get('/trend', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
+  const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : localDate();
+  const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : from;
+  if (from > to) return res.status(400).json({ ok: false, error: '起始日期不能晚于结束日期' });
 
-  // 聚合：key = grade|period_type
-  const agg = new Map();
+  // 逐日聚合（仅工作日/有数据的天），累积每个「年级|类型」的漏报/多报天数与节数
+  const days = [];
+  const byKey = new Map(); // key -> { grade, period_type, missingDays, missingUnits, overDays, overUnits }
   const key = (g, t) => `${g}|${t}`;
-  for (const r of rows) {
-    const k = key(r.grade ?? '', r.period_type);
-    if (!agg.has(k)) {
-      agg.set(k, { grade: r.grade ?? '', period_type: r.period_type, pending: 0, grade_approved: 0, approved: 0, rejected: 0, withdrawn: 0 });
-    }
-    const e = agg.get(k);
-    const c = round1(r.cnt);
-    if (e[r.status] != null) e[r.status] = round1(e[r.status] + c);
-  }
 
-  const items = monitorItems();
-  const matrix = [];
-  const unconfigured = [];
-  let missingCount = 0, overCount = 0, pendingItems = 0, rejectedItems = 0;
-
-  // 遍历已配置的监控项目（enabled + counts）
-  for (const it of items) {
-    const k = key(it.grade, it.period_type);
-    const expected = it.enabled ? (it.counts.get(dow) ?? 0) : 0;
-    const a = agg.get(k);
-    // 有效实报 = 在途待审 + 已过一审 + 已通过（老师已报即算报）
-    const actual = a ? round1(a.pending + a.grade_approved + a.approved) : 0;
-
-    // 停用项：仅当当天有实报时展示一条提示（不计入漏报/多报）
-    if (!it.enabled) {
-      if (a && (a.pending || a.grade_approved || a.approved || a.rejected || a.withdrawn)) {
-        matrix.push({
-          grade: it.grade, period_type: it.period_type,
-          expected: 0, actual,
-          pending: a.pending, grade_approved: a.grade_approved, approved: a.approved,
-          rejected: a.rejected, withdrawn: a.withdrawn,
-          diff: 0, status: 'disabled',
-        });
-        if (a) { pendingItems += Math.round(a.pending) + Math.round(a.grade_approved); rejectedItems += Math.round(a.rejected); }
+  const cursor = new Date(`${from}T00:00:00`);
+  const end = new Date(`${to}T00:00:00`);
+  while (cursor <= end) {
+    const ds = fmtDate(cursor);
+    const d = computeDayAgg(ds);
+    // 只记录有异常的日子（漏报/多报），空日跳过，减少噪音
+    const anomalies = d.matrix.filter((m) => m.status === 'missing' || m.status === 'over');
+    if (anomalies.length > 0) {
+      days.push({ date: ds, dow: d.day_of_week, skip_all: d.skip_all, anomalies });
+      for (const m of anomalies) {
+        const k = key(m.grade, m.period_type);
+        if (!byKey.has(k)) byKey.set(k, { grade: m.grade, period_type: m.period_type, missingDays: 0, missingUnits: 0, overDays: 0, overUnits: 0 });
+        const e = byKey.get(k);
+        if (m.status === 'missing') { e.missingDays++; e.missingUnits = round1(e.missingUnits - m.diff); }
+        else if (m.status === 'over') { e.overDays++; e.overUnits = round1(e.overUnits + m.diff); }
       }
-      continue;
     }
-
-    if (expected > 0 || (a && (a.pending || a.grade_approved || a.approved || a.rejected || a.withdrawn))) {
-      let status = 'normal';
-      let diff = 0;
-      if (expected > 0) {
-        diff = round1(actual - expected);
-        if (skipAll) {
-          status = 'holiday'; // 放假：申报类课务停，抑制漏报
-        } else if (diff < 0) {
-          status = 'missing';
-          missingCount++;
-        } else if (diff > 0) {
-          status = 'over';
-          overCount++;
-        }
-      } else if (actual > 0) {
-        status = 'unconfigured'; // 已启用但当天未设应报节数，却有实报
-        overCount++;
-      }
-      if (a) { pendingItems += Math.round(a.pending) + Math.round(a.grade_approved); rejectedItems += Math.round(a.rejected); }
-      matrix.push({
-        grade: it.grade, period_type: it.period_type,
-        expected: round1(expected), actual,
-        pending: a ? round1(a.pending) : 0,
-        grade_approved: a ? round1(a.grade_approved) : 0,
-        approved: a ? round1(a.approved) : 0,
-        rejected: a ? round1(a.rejected) : 0,
-        withdrawn: a ? round1(a.withdrawn) : 0,
-        diff, status,
-      });
-    }
+    cursor.setDate(cursor.getDate() + 1);
   }
 
-  // 有实报但未配置该监控项目（grade 不在行政班枚举，或未建项）——归入未配置区
-  const configuredKeys = new Set(items.map((it) => key(it.grade, it.period_type)));
-  for (const [k, a] of agg) {
-    const [g, t] = k.split('|');
-    if (!configuredKeys.has(k)) {
-      unconfigured.push({ grade: g, period_type: t, actual: round1(a.pending + a.grade_approved + a.approved), pending: round1(a.pending), grade_approved: round1(a.grade_approved), approved: round1(a.approved), rejected: round1(a.rejected), withdrawn: round1(a.withdrawn) });
-    }
-  }
-
-  // 排序：年级（高一→高二→高三）→ 类型
-  matrix.sort((x, y) => (x.grade === y.grade ? x.period_type.localeCompare(y.period_type, 'zh') : (gradeRank(x.grade) - gradeRank(y.grade)) || x.grade.localeCompare(y.grade, 'zh')));
-  unconfigured.sort((x, y) => (x.grade === y.grade ? x.period_type.localeCompare(y.period_type, 'zh') : (gradeRank(x.grade) - gradeRank(y.grade)) || x.grade.localeCompare(y.grade, 'zh')));
+  // 排行：漏报优先（漏报节数 > 多报节数），其次按漏报天数
+  const ranking = [...byKey.values()].sort((a, b) =>
+    (b.missingUnits - a.missingUnits) || (b.overUnits - a.overUnits) || (b.missingDays - a.missingDays) ||
+    gradeRank(a.grade) - gradeRank(b.grade) || a.period_type.localeCompare(b.period_type, 'zh'));
 
   return res.json({
     ok: true,
     data: {
-      date, day_of_week: dow,
-      calendar: calRows,
-      skip_all: skipAll,
-      matrix,
-      unconfigured,
+      from, to,
+      totalDays: days.length,
+      ranking,
+      days, // 逐日时间线（仅含异常日），供下钻
       summary: {
-        expected_items: matrix.filter((m) => m.expected > 0).length,
-        missing: missingCount,
-        over: overCount,
-        pending: pendingItems,
-        rejected: rejectedItems,
+        missingDays: ranking.filter((r) => r.missingDays > 0).length,
+        overDays: ranking.filter((r) => r.overDays > 0).length,
+        missingUnits: round1(ranking.reduce((s, r) => s + r.missingUnits, 0)),
+        overUnits: round1(ranking.reduce((s, r) => s + r.overUnits, 0)),
       },
     },
   });
