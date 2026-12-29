@@ -1,9 +1,62 @@
 import { Router } from 'express';
 import { db } from '../db.js';
-import { authRequired, RESULT_VIEW_ROLES } from '../auth.js';
+import { authRequired, RESULT_VIEW_ROLES, DIRECTOR_ROLES } from '../auth.js';
 
 const router = Router();
 router.use(authRequired);
+
+// 待办中枢：聚合「待我审核」的全部事项（按当前角色收敛）。
+// 桌面端只有 admin/教务主任 能审批；年级组长走移动端 /m。此处按角色分派：
+//   - DIRECTOR_ROLES（admin/教务主任）：全部待审 + 终审
+//   - 其它角色：返回空（桌面端不审批）
+// 返回 items: [{ kind, id, title, meta, count, status, to }] 与按 kind 的计数。
+router.get('/todos', (req, res) => {
+  const user = req.user;
+  const isDirector = DIRECTOR_ROLES.includes(user.role);
+  const items = [];
+  const counts = {};
+
+  if (isDirector) {
+    // 1) 课时申报（qna_lessons）：pending + grade_approved 都待终审
+    const qna = db.prepare(`
+      SELECT COUNT(*) AS n FROM qna_lessons WHERE status IN ('pending','grade_approved')`).get().n;
+    if (qna > 0) items.push({ kind: 'qna', title: '课时申报', meta: '待审核', count: qna, status: 'pending', to: '/applications?tab=qna' });
+    counts.qna = qna;
+
+    // 2) 课程申报（applications）待审核
+    const apps = db.prepare(`SELECT COUNT(*) AS n FROM applications WHERE status = 'pending'`).get().n;
+    if (apps > 0) items.push({ kind: 'course', title: '课程申报', meta: '待审核', count: apps, status: 'pending', to: '/applications?tab=tasks' });
+    counts.course = apps;
+
+    // 3) 私人定制：家长申请（parent_custom_requests）
+    const parent = db.prepare(`SELECT COUNT(*) AS n FROM parent_custom_requests WHERE status = 'pending'`).get().n;
+    if (parent > 0) items.push({ kind: 'parent', title: '私人定制·家长申请', meta: '待审核', count: parent, status: 'pending', to: '/applications?tab=custom' });
+    counts.parent = parent;
+
+    // 4) 私人定制：老师发起的一对二/一对多（application_tasks source='teacher' 待审核）
+    const teacherTasks = db.prepare(`SELECT COUNT(*) AS n FROM application_tasks WHERE source = 'teacher' AND status = 'pending'`).get().n;
+    if (teacherTasks > 0) items.push({ kind: 'teacherTask', title: '私人定制·老师发起', meta: '待审核', count: teacherTasks, status: 'pending', to: '/applications?tab=custom' });
+    counts.teacherTask = teacherTasks;
+
+    // 5) 值日日报（duty_reports）待审
+    const duty = db.prepare(`SELECT COUNT(*) AS n FROM duty_reports WHERE status IN ('pending','grade_approved')`).get().n;
+    if (duty > 0) items.push({ kind: 'duty', title: '值日日报', meta: '待审核', count: duty, status: 'pending', to: '/applications?tab=duty' });
+    counts.duty = duty;
+
+    // 6) 课务更正（correction_orders）待审
+    const corr = db.prepare(`SELECT COUNT(*) AS n FROM correction_orders WHERE status = 'pending'`).get().n;
+    if (corr > 0) items.push({ kind: 'correction', title: '课务更正', meta: '待审核', count: corr, status: 'pending', to: '/correction' });
+    counts.correction = corr;
+
+    // 7) 通知回复（notice_replies）待审
+    const replies = db.prepare(`SELECT COUNT(*) AS n FROM notice_replies WHERE status = 'pending'`).get().n;
+    if (replies > 0) items.push({ kind: 'reply', title: '通知回复', meta: '待审核', count: replies, status: 'pending', to: '/notices' });
+    counts.reply = replies;
+  }
+
+  const total = items.reduce((s, i) => s + i.count, 0);
+  return res.json({ ok: true, data: { total, counts, items } });
+});
 
 function localDate() {
   const d = new Date();

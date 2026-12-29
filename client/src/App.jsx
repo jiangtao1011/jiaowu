@@ -16,6 +16,9 @@ import Inspections from './pages/Inspections.jsx';
 import Applications from './pages/Applications.jsx';
 import Stats from './pages/Stats.jsx';
 import Assessment from './pages/Assessment.jsx';
+import Correction from './pages/Correction.jsx';
+import Adjust from './pages/Adjust.jsx';
+import Settings from './pages/Settings.jsx';
 import Assistant from './pages/Assistant.jsx';
 import Admin from './pages/Admin.jsx';
 import Monitor from './pages/Monitor.jsx';
@@ -139,6 +142,9 @@ function AppRoutes() {
         <Route path="uploads" element={<UploadTasks />} />
         <Route path="inspections" element={<Inspections />} />
         <Route path="applications" element={<Applications />} />
+        <Route path="correction" element={<Correction />} />
+        <Route path="adjust" element={<Adjust />} />
+        <Route path="settings" element={<Settings />} />
         <Route path="stats" element={<Stats />} />
         <Route path="assessment" element={<Assessment />} />
         <Route path="assistant" element={<Assistant />} />

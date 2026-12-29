@@ -18,7 +18,8 @@ const DUTY_STATUS = {
 };
 
 export default function Applications() {
-  const [tab, setTab] = useState('qna');
+  // 支持从待办中枢跳转 ?tab=qna|tasks|custom|duty，缺省 qna
+  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') || 'qna');
   const [error, setError] = useState('');
   const toast = useToast();
 

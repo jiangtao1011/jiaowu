@@ -1,33 +1,51 @@
-import React, { useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import QRCode from 'qrcode';
 import api from '../api.js';
-import { ADMIN_ROLES, canEditUser, isReadonly } from '../roles.js';
+import { ADMIN_ROLES, canEditUser, isReadonly, DIRECTOR_ROLES } from '../roles.js';
 
 const GROUPS = [
   {
-    label: '日常事务',
+    label: '工作台',
     items: [
       { to: '/', label: '工作台', end: true },
-      { to: '/schedules', label: '课表与调课', hideReadonly: true },
-      { to: '/inspections', label: '常规检查' },
-      { to: '/applications', label: '课务申报', applicationsOnly: true, hideReadonly: true },
     ],
   },
   {
-    label: '统计与资料',
+    label: '课务',
     items: [
-      { to: '/stats', label: '统计中心' },
+      { to: '/applications', label: '课务审核', applicationsOnly: true, hideReadonly: true },
       { to: '/monitor', label: '课务监控' },
+      { to: '/adjust', label: '课务调整', hideReadonly: true },
+      { to: '/correction', label: '课务更正', hideReadonly: true },
+    ],
+  },
+  {
+    label: '课表',
+    items: [
+      { to: '/schedules', label: '课表与调课', hideReadonly: true },
+    ],
+  },
+  {
+    label: '检查与结果',
+    items: [
+      { to: '/inspections', label: '常规检查' },
+      { to: '/stats', label: '课酬统计' },
       { to: '/assessment', label: '教学业绩' },
-      { to: '/assistant', label: 'AI 助手', hideReadonly: true },
+    ],
+  },
+  {
+    label: '资料与工具',
+    items: [
       { to: '/notices', label: '通知' },
       { to: '/uploads', label: '教学计划上传', hideReadonly: true },
+      { to: '/assistant', label: 'AI 助手', hideReadonly: true },
     ],
   },
   {
-    label: '基础信息',
+    label: '设置',
     items: [
+      { to: '/settings', label: '课酬与报表', hideReadonly: true },
       { to: '/teachers', label: '教师信息', hideReadonly: true },
       { to: '/classes', label: '班级信息', hideReadonly: true },
       { to: '/users', label: '账号管理', editOnly: true, hideReadonly: true },
@@ -55,8 +73,30 @@ export default function Layout({ user, onLogout }) {
   const isDbAdmin = user?.role === 'admin';
   const showUsers = canEditUser(user);
   const showApplications = isAdmin || isGradeLeader;
+  const navigate = useNavigate();
+  const canReview = DIRECTOR_ROLES.includes(user?.role);
   const [scanQr, setScanQr] = useState(null);
   const [scanUrl, setScanUrl] = useState('');
+  // 待办中枢：顶部「待我办 N」按钮 + 抽屉
+  const [todosOpen, setTodosOpen] = useState(false);
+  const [todos, setTodos] = useState({ total: 0, counts: {}, items: [] });
+
+  useEffect(() => {
+    if (!canReview) return;
+    let alive = true;
+    (async () => {
+      try {
+        const r = await api.get('/dashboard/todos');
+        if (alive) setTodos(r.data.data);
+      } catch { /* 忽略 */ }
+    })();
+    return () => { alive = false; };
+  }, [user?.id]);
+
+  const goTodo = (to) => {
+    setTodosOpen(false);
+    navigate(to);
+  };
 
   // 生成扫码登录二维码：当前登录用户生成一次性 code，手机扫码直达登录
   const openScan = async () => {
@@ -102,6 +142,12 @@ export default function Layout({ user, onLogout }) {
             </React.Fragment>
           ))}
         </nav>
+        {canReview && (
+          <button className="td-fab" onClick={() => setTodosOpen(true)}>
+            <span className="td-fab-label">待我办</span>
+            {todos.total > 0 && <span className="td-fab-count">{todos.total > 99 ? '99+' : todos.total}</span>}
+          </button>
+        )}
         <div className="user-box">
           <div className="who">
             <span className="avatar">{initial}</span>
@@ -126,6 +172,39 @@ export default function Layout({ user, onLogout }) {
             <div style={{ textAlign: 'center' }}><img src={scanQr} alt="扫码登录二维码" style={{ width: 220, height: 220 }} /></div>
             <p className="muted" style={{ marginTop: 12, wordBreak: 'break-all', fontSize: 12 }}>{scanUrl}</p>
           </div>
+        </div>
+      )}
+
+      {todosOpen && (
+        <div className="td-overlay" onClick={() => setTodosOpen(false)}>
+          <aside className="td-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="td-head">
+              <h3>待我办</h3>
+              <button className="btn ghost" onClick={() => setTodosOpen(false)}>关闭</button>
+            </div>
+            {todos.total === 0 ? (
+              <div className="td-empty">
+                <svg width="64" height="64" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+                  <g stroke="var(--primary-100)" strokeWidth="2">
+                    {[10, 20, 30, 40, 50].map((x) => [10, 20, 30, 40, 50].map((y) => <line key={`${x}-${y}`} x1={x} y1="10" x2={x} y2="50" />))}
+                    {[10, 20, 30, 40, 50].map((y) => [10, 20, 30, 40, 50].map((x) => <line key={`${y}-${x}`} x1="10" y1={y} x2="50" y2={y} />))}
+                  </g>
+                </svg>
+                <p className="muted">都处理完了，没有待办。</p>
+              </div>
+            ) : (
+              <div className="td-list">
+                {todos.items.map((it) => (
+                  <button key={it.kind} className="td-item" onClick={() => goTodo(it.to)}>
+                    <span className="td-item-kind">{it.title}</span>
+                    <span className="td-item-meta">{it.meta}</span>
+                    <span className="td-item-count">{it.count}</span>
+                    <span className="td-item-arrow">→</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </aside>
         </div>
       )}
     </div>
