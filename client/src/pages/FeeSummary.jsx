@@ -34,6 +34,23 @@ export default function FeeSummary() {
   };
   useEffect(() => { load(); }, [fromDate, toDate]);
 
+  const exportExcel = async () => {
+    try {
+      const token = localStorage.getItem('edu_token');
+      const params = new URLSearchParams();
+      if (fromDate) params.set('from_date', fromDate);
+      if (toDate) params.set('to_date', toDate);
+      const r = await fetch(`/api/stats/fee-summary/export?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!r.ok) { toast.error('导出失败'); return; }
+      const blob = await r.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `学生收费汇总_${fromDate || '全部'}_${toDate || '全部'}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    } catch (e) { toast.error(errMsg(e)); }
+  };
+
   const money = (v) => (v == null ? '—' : v.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }));
 
   return (
@@ -56,6 +73,8 @@ export default function FeeSummary() {
             <label style={{ marginBottom: 2 }}>结束日期</label>
             <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} style={{ width: 160 }} />
           </div>
+          <span className="spacer" />
+          <button className="btn primary" onClick={exportExcel}>导出 Excel</button>
         </div>
       </div>
 

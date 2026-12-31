@@ -11,6 +11,11 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 import { db } from '../db.js';
 import { computePay } from '../context.js';
+import {
+  TOKENS, STYLE, styleHeader, styleTotal,
+  renderHeader, renderRow, renderTotal, freezeAndFilter,
+  colIndex, colName, localDateTimeNow, utcDate, utcDateTime, minutesBetween,
+} from './excel-style.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_PATH = path.join(__dirname, '..', '..', 'templates', '课酬课时统计_模板包.xlsx');
@@ -18,138 +23,14 @@ const TEMPLATE_PATH = path.join(__dirname, '..', '..', 'templates', '课酬课�
 const round1 = (v) => Math.round((Number(v) || 0) * 10) / 10;
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
-// ===== 设计令牌（统一视觉，与网页端「墨绿 + 琥珀金」同源）=====
-// 一套颜色/字体/数字格式贯穿全部 sheet，取代原先「深蓝表头 + 浅蓝合计 + 模板自带色」的多套混用。
-const TOKENS = {
-  // 墨绿主色阶：表头底 / 深主色 / 最深强调
-  primary: 'FF167D6F', primaryDark: 'FF0F5F54', primaryDeep: 'FF0A3F38',
-  // 浅墨绿底：合计行 / 斑马纹
-  primarySoft: 'FFEEF4F2', zebra: 'FFF7FAF9',
-  // 琥珀金：只给「钱」和「待办」相关（金额合计、封面关键数字）
-  gold: 'FFC9A24B', goldSoft: 'FFF6EFDD', goldInk: 'FF9A7C35',
-  onAccent: 'FFFFFFFF',
-  border: 'FFB0B0B0',
-  // 字体统一微软雅黑（与官方模板/财务习惯一致）
-  font: '微软雅黑',
-};
-
-// 向后兼容：现有过程表 fillSheet 代码仍引用 STYLE，这里统一指向墨绿令牌。
-// 表头：墨绿底白字加粗；合计行：浅墨绿底加粗；日期列：宽到能放下 yyyy-mm-dd，避免 ######。
-const STYLE = {
-  headerFill: { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.primary } },
-  headerFont: { name: TOKENS.font, bold: true, color: { argb: TOKENS.onAccent }, size: 10 },
-  totalFill: { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.primarySoft } },
-  totalFont: { name: TOKENS.font, bold: true, color: { argb: TOKENS.primaryDark }, size: 10 },
-  DATE_FMT: 'yyyy-mm-dd',
-  // yyyy-mm-dd 需要约 11 个字符宽度；日期列统一设 11，若合并跨 N 列则设 11*N
-  DATE_WIDTH: 11,
-};
-// 给单元格套表头样式
-function styleHeader(cell) {
-  cell.fill = STYLE.headerFill;
-  cell.font = STYLE.headerFont;
-  cell.alignment = { vertical: 'middle', horizontal: 'center' };
-}
-// 给合计行单元格套样式
-function styleTotal(cell) {
-  cell.fill = STYLE.totalFill;
-  cell.font = STYLE.totalFont;
-  cell.alignment = { vertical: 'middle', horizontal: 'center' };
-}
-
-// ===== 通用表渲染器（数据驱动，无硬编码容量）=====
-// 一套列定义 + 数据 → 自动表头/数据行/斑马纹/合计行/冻结/筛选/列宽。
-// 列定义：{ title, width?, align?, numFmt?, kind? }；kind: 'seq'序号 'text'文字 'num'数字 'money'金额 'date'日期。
-const NUM_FMT = { num: '0.00', money: '#,##0.00', int: '0' };
-function colAlign(kind) {
-  if (kind === 'num' || kind === 'money') return { vertical: 'middle', horizontal: 'right' };
-  if (kind === 'seq' || kind === 'date') return { vertical: 'middle', horizontal: 'center' };
-  return { vertical: 'middle', horizontal: 'left' };
-}
-function colNumFmt(kind) { return kind === 'money' ? NUM_FMT.money : kind === 'num' ? NUM_FMT.num : kind === 'date' ? STYLE.DATE_FMT : undefined; }
-
-// 写表头行（墨绿底白字），返回下一行号
-function renderHeader(ws, row, columns) {
-  columns.forEach((c, i) => {
-    const cell = ws.getCell(row, i + 1);
-    cell.value = c.title;
-    styleHeader(cell);
-    if (c.width) ws.getColumn(i + 1).width = c.width;
-  });
-  return row + 1;
-}
-// 写数据行（斑马纹 + 对齐 + 数字格式），values 与 columns 对齐
-function renderRow(ws, row, columns, values, { zebra } = {}) {
-  columns.forEach((c, i) => {
-    const cell = ws.getCell(row, i + 1);
-    cell.value = values[i];
-    cell.alignment = colAlign(c.kind);
-    if (c.kind === 'num' || c.kind === 'money' || c.kind === 'date') cell.numFmt = colNumFmt(c.kind);
-    if (zebra) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TOKENS.zebra } };
-    cell.border = { top: { style: 'thin', color: { argb: TOKENS.border } }, left: { style: 'thin', color: { argb: TOKENS.border } }, bottom: { style: 'thin', color: { argb: TOKENS.border } }, right: { style: 'thin', color: { argb: TOKENS.border } } };
-  });
-  return row + 1;
-}
-// 写合计行（浅墨绿底加粗；sum 列写 SUM 公式，其余写给定值或留空），返回下一行号
-function renderTotal(ws, row, columns, { label = '合计', sumCols = [], fixed = {} } = {}) {
-  columns.forEach((c, i) => {
-    const cell = ws.getCell(row, i + 1);
-    if (c.kind === 'seq') cell.value = label;
-    else if (sumCols.includes(i)) cell.value = { formula: `SUM(${colName(i + 1)}${row - 1}:${colName(i + 1)}${row - 1})` };
-    else cell.value = fixed[i] ?? '';
-    styleTotal(cell);
-    if (c.kind === 'num' || c.kind === 'money') cell.numFmt = colNumFmt(c.kind);
-  });
-  return row + 1;
-}
-// 冻结首行 + 开启自动筛选（列表表通用）
-function freezeAndFilter(ws, columns) {
-  ws.views = [{ state: 'frozen', ySplit: 1 }];
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
-}
-
 function fmtDate(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 function dowOf(dateStr) { const d = new Date(`${dateStr}T00:00:00`); return d.getDay() === 0 ? 7 : d.getDay(); }
-// 本地日期时间 YYYY-MM-DD HH:MM（财务审核说明「生成日期」用）
-function localDateTimeNow() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
 function dateRange(from, to) {
   const out = [];
   const c = new Date(`${from}T00:00:00`);
   const e = new Date(`${to}T00:00:00`);
   while (c <= e) { out.push(fmtDate(c)); c.setDate(c.getDate() + 1); }
   return out;
-}
-function colIndex(letters) { let n = 0; for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64); return n; }
-function colName(n) { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; }
-// Excel 日期序列号（1900 日期系统），供写入真日期单元格
-function excelDateNum(dateStr) {
-  const d = new Date(`${dateStr}T00:00:00`);
-  return Math.round((d.getTime() / 86400000) + 25569);
-}
-// 构造「该日期的 UTC 零点」Date，exceljs 序列化时 getTime() 才等于当日 00:00（避免本地时区偏移一天）
-function utcDate(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d));
-}
-// 构造「该日期的某时刻」UTC Date（dateStr=yyyy-mm-dd，timeStr=HH:MM，缺失视为 00:00），
-// 用 UTC 拼装避免 exceljs 序列化时受本地时区偏移影响。
-function utcDateTime(dateStr, timeStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  let h = 0, min = 0;
-  const t = /^(\d{1,2}):(\d{2})$/.exec(String(timeStr ?? '').trim());
-  if (t) { h = Number(t[1]); min = Number(t[2]); }
-  return new Date(Date.UTC(y, m - 1, d, h, min));
-}
-// HH:MM → 分钟数（当天内，结束须晚于开始；任一无效或结束不晚于开始返回 null）
-function minutesBetween(startTime, endTime) {
-  const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t ?? '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
-  const s = toMin(startTime), e = toMin(endTime);
-  if (s == null || e == null || e <= s) return null;
-  return e - s;
 }
 
 // 12 财务汇总表列：由系统字典 + 本期数据动态生成，不再写死 45 列。

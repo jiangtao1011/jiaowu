@@ -5,6 +5,7 @@ import { authRequired, roleRequired, CLERK_ROLES, DIRECTOR_ROLES, RESULT_VIEW_RO
 import { loadContext, computePay, parsePayStandard } from '../context.js';
 import { visibleTeacherIds } from '../scope.js';
 import { buildPayrollPack } from '../export/payroll-pack.js';
+import { buildFeePack } from '../export/fee-pack.js';
 
 const router = Router();
 router.use(authRequired);
@@ -1207,10 +1208,8 @@ router.get('/financial-pack', roleRequired(...RESULT_VIEW_ROLES), async (req, re
 // ===== 学生收费汇总 =====
 // 汇总与收费有关的申报（竞赛/一对一/一对二/一对多），逐笔勾稽「学生缴费 vs 老师课酬」。
 // 数据源 applications（申报级，未展开成上课记录也能看到）。
-router.get('/fee-summary', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
-  const from = typeof req.query.from_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from_date) ? req.query.from_date : null;
-  const to = typeof req.query.to_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to_date) ? req.query.to_date : null;
-
+// 抽成函数供 JSON 接口 /fee-summary 与导出 /fee-summary/export 共用。
+function buildFeeSummary(from, to) {
   // 收费记录：charge_amount 非空（人工录入过缴费）——这是「收费过」的判定。
   // 关联 task 取 period_type / title，关联 teacher 取姓名。
   const sql = `
@@ -1279,17 +1278,43 @@ router.get('/fee-summary', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
     pay_total: round2(detail.reduce((s, d) => s + d.teacher_pay, 0)),
   };
 
-  return res.json({
-    ok: true,
-    data: {
-      period: { from_date: from, to_date: to },
-      detail,
-      byType: [...byType.values()].sort((a, b) => a.period_type.localeCompare(b.period_type, 'zh')),
-      byTeacher: [...byTeacher.values()].sort((a, b) => b.pay_total - a.pay_total || a.teacher_name.localeCompare(b.teacher_name, 'zh')),
-      totals,
-      issues: issues.sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1)),
-    },
-  });
+  return {
+    period: { from_date: from, to_date: to },
+    detail,
+    byType: [...byType.values()].sort((a, b) => a.period_type.localeCompare(b.period_type, 'zh')),
+    byTeacher: [...byTeacher.values()].sort((a, b) => b.pay_total - a.pay_total || a.teacher_name.localeCompare(b.teacher_name, 'zh')),
+    totals,
+    issues: issues.sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1)),
+  };
+}
+
+router.get('/fee-summary', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
+  const from = typeof req.query.from_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from_date) ? req.query.from_date : null;
+  const to = typeof req.query.to_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to_date) ? req.query.to_date : null;
+  return res.json({ ok: true, data: buildFeeSummary(from, to) });
+});
+
+// ===== 学生收费导出（Excel，对标财务审核包）=====
+// 封面目录 + 收费汇总 + 逐笔明细 + 校验异常 + 口径说明。
+router.get('/fee-summary/export', roleRequired(...RESULT_VIEW_ROLES), async (req, res) => {
+  const from = typeof req.query.from_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from_date) ? req.query.from_date : null;
+  const to = typeof req.query.to_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to_date) ? req.query.to_date : null;
+  const s = buildFeeSummary(from, to);
+
+  try {
+    const buf = await buildFeePack({
+      fromDate: from, toDate: to,
+      userName: req.user?.name || req.user?.username || '课程中心',
+      header: loadFinancialConfig().header,
+      summary: s,
+    });
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(`学生收费汇总_${from || '全部'}_${to || '全部'}.xlsx`)}`);
+    res.send(buf);
+  } catch (e) {
+    console.error('[fee-summary/export] 导出失败：', e);
+    return res.status(500).json({ ok: false, error: '导出学生收费汇总失败：' + (e?.message || e) });
+  }
 });
 
 export default router;
