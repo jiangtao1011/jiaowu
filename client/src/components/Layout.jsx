@@ -31,6 +31,7 @@ const GROUPS = [
     items: [
       { to: '/inspections', label: '常规检查' },
       { to: '/stats', label: '课酬统计' },
+      { to: '/fee-summary', label: '学生收费' },
       { to: '/assessment', label: '教学业绩' },
     ],
   },

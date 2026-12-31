@@ -755,6 +755,12 @@ ensureColumn('application_tasks', 'student_list', 'TEXT'); // JSON 学生姓名�
 ensureColumn('application_tasks', 'lesson_count', 'INTEGER NOT NULL DEFAULT 1'); // 计划上课次数（老师发起时填，审核参考）
 ensureColumn('application_tasks', 'review_note', 'TEXT'); // 驳回理由（老师发起计划被驳回时填写，老师端可见）
 
+// 数据迁移（2026-12-30）：私人定制（一对一/一对二/一对多）默认支持收费，
+// 把历史按次计酬的私人定制任务模板 chargeable 置 1。
+db.exec(`
+  UPDATE application_tasks SET chargeable = 1
+  WHERE period_type IN ('一对一','一对二','一对多') AND pay_mode = '按次计酬'`);
+
 // 家长确认记录（老师发起的一对二/一对多，家长点链接确认）
 db.exec(`
 CREATE TABLE IF NOT EXISTS teacher_custom_confirmations (

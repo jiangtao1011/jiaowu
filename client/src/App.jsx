@@ -19,6 +19,7 @@ import Assessment from './pages/Assessment.jsx';
 import Correction from './pages/Correction.jsx';
 import Adjust from './pages/Adjust.jsx';
 import Settings from './pages/Settings.jsx';
+import FeeSummary from './pages/FeeSummary.jsx';
 import Assistant from './pages/Assistant.jsx';
 import Admin from './pages/Admin.jsx';
 import Monitor from './pages/Monitor.jsx';
@@ -145,6 +146,7 @@ function AppRoutes() {
         <Route path="correction" element={<Correction />} />
         <Route path="adjust" element={<Adjust />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="fee-summary" element={<FeeSummary />} />
         <Route path="stats" element={<Stats />} />
         <Route path="assessment" element={<Assessment />} />
         <Route path="assistant" element={<Assistant />} />

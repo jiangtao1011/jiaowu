@@ -1238,12 +1238,14 @@ router.post('/parent-requests/:id/approve', authRequired, roleRequired(...DIRECT
   // 生成专属课程任务：按次计酬，assigned_teacher_id = 指定老师，source = parent
   const title = `家长申请 · ${reqRow.student_name} · ${reqRow.subject}（${reqRow.period_type}）`;
   const share_token = crypto.randomBytes(12).toString('hex');
+  // 私人定制（一对一/一对二/一对多）默认支持收费
+  const chargeable = ['一对一', '一对二', '一对多'].includes(reqRow.period_type) ? 1 : 0;
   const info = db.prepare(`
     INSERT INTO application_tasks
       (title, filler_role, form_schema, pay_mode, period_type, subject, grade, share_token, chargeable, assigned_teacher_id, source, created_by)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(title, '教师', JSON.stringify([]), '按次计酬', reqRow.period_type, reqRow.subject, null, share_token,
-      0, reqRow.teacher_id, 'parent', req.user.id);
+      chargeable, reqRow.teacher_id, 'parent', req.user.id);
 
   const taskId = Number(info.lastInsertRowid);
   db.prepare('UPDATE parent_custom_requests SET status = ?, task_id = ?, reviewed_by = ?, reviewed_at = ?, review_note = ? WHERE id = ?')
@@ -1292,12 +1294,13 @@ router.post('/teacher-tasks', authRequired, (req, res) => {
   const cnt = Math.max(1, Math.min(200, Math.floor(Number(lesson_count) || 1)));
 
   const share_token = crypto.randomBytes(12).toString('hex');
+  // 私人定制（一对二/一对多）默认支持收费
   const info = db.prepare(`
     INSERT INTO application_tasks
       (title, filler_role, form_schema, pay_mode, period_type, subject, grade, share_token, chargeable, assigned_teacher_id, source, status, student_list, lesson_count, created_by)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(`${teacher.name} · ${subj}（${ptype}）`, '教师', JSON.stringify([]), '按次计酬', ptype, subj, null, share_token,
-      0, teacherId, 'teacher', 'pending', JSON.stringify(students), cnt, req.user.id);
+      1, teacherId, 'teacher', 'pending', JSON.stringify(students), cnt, req.user.id);
 
   const taskId = Number(info.lastInsertRowid);
   logAudit(req.user.id, 'create_teacher_custom_task', `application_tasks:${taskId}`, `老师发起 ${ptype}（${subj}）学生 ${students.length} 人`);
@@ -1861,10 +1864,18 @@ router.patch('/applications/:id/review', authRequired, roleRequired(...REVIEW_RO
         return res.status(400).json({ ok: false, error: '缺少计酬挂靠的虚班，请联系管理员初始化' });
       }
       const unit = Number(a.unit_count) > 0 ? Number(a.unit_count) : 1;
-      db.prepare(`
-        INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
-        VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, ?)`)
-        .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, unit);
+      if (charging) {
+        // 收费私人定制（一对一/一对二/一对多）：老师课酬 = 审核人工录入金额（manual_pay 覆盖单价×节数）
+        db.prepare(`
+          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count, manual_pay)
+          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1, ?)`)
+          .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, Number(teacher_pay));
+      } else {
+        db.prepare(`
+          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
+          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, ?)`)
+          .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, unit);
+      }
       created = 1;
     } else {
       // 固定折算：收费课插 1 行带 manual_pay（不计折算）；不收费课按课时数生成整数条记录（每条 unit_count=1）。

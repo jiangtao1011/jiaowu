@@ -152,7 +152,13 @@ export default function CourseApply() {
       if (!names.length) return toast.error('请填写学生姓名');
       if (studentSlots === 2 && names.length !== 2) return toast.error('一对二需填写 2 位学生姓名');
       if (signatureRef.current?.isEmpty()) return toast.error('请让学生/家长签名');
-      fd.append('form_data', JSON.stringify({ start_time: startTime, end_time: endTime, student_name: names.join(' '), students: names }));
+      if (charging) {
+        // 收费私人定制：登记学生名单，老师课酬由教务审核时人工录入
+        fd.append('is_charge', 'true');
+        fd.append('form_data', JSON.stringify({ start_time: startTime, end_time: endTime, students: names }));
+      } else {
+        fd.append('form_data', JSON.stringify({ start_time: startTime, end_time: endTime, student_name: names.join(' '), students: names }));
+      }
       for (const f of files) fd.append('attachments', f);
       // 签名转 PNG blob，作为附件提交（复用现有附件链路）
       const sigBlob = await new Promise((resolve, reject) => {
@@ -259,6 +265,16 @@ export default function CourseApply() {
           {/* ===== 一对一（按次计酬）===== */}
           {isOneToOne && (
             <>
+              <div className="mapply-field">
+                <label>收费类型</label>
+                <div className="mapply-chip-row">
+                  <button type="button" className={`mapply-chip ${!charging ? 'on' : ''}`} onClick={() => setCharging(false)}>不收费</button>
+                  <button type="button" className={`mapply-chip ${charging ? 'on' : ''}`} onClick={() => setCharging(true)}>收费</button>
+                </div>
+                <p className="mapply-form-hint">
+                  {charging ? '收费：老师课酬由教务主任审核时录入，这里只登记学生名单。' : '不收费：老师课酬 = 单价 × 次数自动计算。'}
+                </p>
+              </div>
               <div className="mapply-field">
                 <label>开始时间 *</label>
                 <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} />

@@ -1204,4 +1204,92 @@ router.get('/financial-pack', roleRequired(...RESULT_VIEW_ROLES), async (req, re
   }
 });
 
+// ===== 学生收费汇总 =====
+// 汇总与收费有关的申报（竞赛/一对一/一对二/一对多），逐笔勾稽「学生缴费 vs 老师课酬」。
+// 数据源 applications（申报级，未展开成上课记录也能看到）。
+router.get('/fee-summary', roleRequired(...RESULT_VIEW_ROLES), (req, res) => {
+  const from = typeof req.query.from_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from_date) ? req.query.from_date : null;
+  const to = typeof req.query.to_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to_date) ? req.query.to_date : null;
+
+  // 收费记录：charge_amount 非空（人工录入过缴费）——这是「收费过」的判定。
+  // 关联 task 取 period_type / title，关联 teacher 取姓名。
+  const sql = `
+    SELECT a.id, a.date, a.charge_amount, a.teacher_pay, a.status, a.form_data,
+           at.period_type, at.title AS task_title,
+           t.name AS teacher_name
+    FROM applications a
+    JOIN application_tasks at ON at.id = a.task_id
+    LEFT JOIN teachers t ON t.id = a.teacher_id
+    WHERE a.charge_amount IS NOT NULL AND a.charge_amount != ''
+      AND at.period_type IN ('竞赛','一对一','一对二','一对多')`;
+  const params = [];
+  const conds = [];
+  if (from) { conds.push('a.date >= ?'); params.push(from); }
+  if (to) { conds.push('a.date <= ?'); params.push(to); }
+  const rows = db.prepare(sql + (conds.length ? ' AND ' + conds.join(' AND ') : '') + ' ORDER BY a.date, a.id').all(...params);
+
+  // 逐笔明细 + 学生名单解析 + 校验
+  const detail = [];
+  const issues = [];
+  for (const r of rows) {
+    const fee = Number(r.charge_amount) || 0;
+    const pay = Number(r.teacher_pay) || 0;
+    let students = [];
+    if (r.form_data) {
+      try {
+        const fd = typeof r.form_data === 'string' ? JSON.parse(r.form_data) : r.form_data;
+        if (Array.isArray(fd.students)) students = fd.students.map((s) => String(s).trim()).filter(Boolean);
+      } catch { /* 解析失败视为无名单 */ }
+    }
+    const studentCount = students.length;
+
+    // 校验
+    if (fee <= 0) issues.push({ code: 'fee_zero', level: 'warn', msg: `${r.date} · ${r.teacher_name || '未指定老师'} · ${r.period_type}：学生缴费为 0，请核对是否漏录。` });
+    if (pay <= 0) issues.push({ code: 'pay_zero', level: 'warn', msg: `${r.date} · ${r.teacher_name || '未指定老师'} · ${r.period_type}：老师课酬为 0，请核对是否漏录。` });
+    if (pay > fee && fee > 0) issues.push({ code: 'pay_gt_fee', level: 'error', msg: `${r.date} · ${r.teacher_name || '未指定老师'} · ${r.period_type}：老师课酬 ${pay} 元 > 学生缴费 ${fee} 元，请核对。` });
+    if (fee > 0 && studentCount === 0) issues.push({ code: 'no_students', level: 'warn', msg: `${r.date} · ${r.teacher_name || '未指定老师'} · ${r.period_type}：收费 ${fee} 元但未录学生名单。` });
+    if (fee > 0 && studentCount > 0 && Math.round(fee * 100) % studentCount !== 0) {
+      issues.push({ code: 'fee_not_divisible', level: 'info', msg: `${r.date} · ${r.teacher_name || '未指定老师'} · ${r.period_type}：缴费 ${fee} 元按 ${studentCount} 人均摊有尾差。` });
+    }
+
+    detail.push({
+      id: r.id, date: r.date, period_type: r.period_type, teacher_name: r.teacher_name || '-',
+      students: students.join('、'), student_count: studentCount,
+      charge_amount: fee, teacher_pay: pay, status: r.status, task_title: r.task_title || '',
+    });
+  }
+
+  // 按类型汇总
+  const byType = new Map();
+  const byTeacher = new Map();
+  for (const d of detail) {
+    if (!byType.has(d.period_type)) byType.set(d.period_type, { period_type: d.period_type, count: 0, fee_total: 0, pay_total: 0 });
+    const t = byType.get(d.period_type);
+    t.count++; t.fee_total = round2(t.fee_total + d.charge_amount); t.pay_total = round2(t.pay_total + d.teacher_pay);
+
+    const tk = d.teacher_name;
+    if (!byTeacher.has(tk)) byTeacher.set(tk, { teacher_name: tk, count: 0, fee_total: 0, pay_total: 0 });
+    const e = byTeacher.get(tk);
+    e.count++; e.fee_total = round2(e.fee_total + d.charge_amount); e.pay_total = round2(e.pay_total + d.teacher_pay);
+  }
+
+  const totals = {
+    count: detail.length,
+    fee_total: round2(detail.reduce((s, d) => s + d.charge_amount, 0)),
+    pay_total: round2(detail.reduce((s, d) => s + d.teacher_pay, 0)),
+  };
+
+  return res.json({
+    ok: true,
+    data: {
+      period: { from_date: from, to_date: to },
+      detail,
+      byType: [...byType.values()].sort((a, b) => a.period_type.localeCompare(b.period_type, 'zh')),
+      byTeacher: [...byTeacher.values()].sort((a, b) => b.pay_total - a.pay_total || a.teacher_name.localeCompare(b.teacher_name, 'zh')),
+      totals,
+      issues: issues.sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1)),
+    },
+  });
+});
+
 export default router;
