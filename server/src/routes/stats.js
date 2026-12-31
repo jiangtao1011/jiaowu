@@ -36,6 +36,23 @@ function dowOf(dateStr) {
   return d.getDay() === 0 ? 7 : d.getDay();
 }
 
+// 解析「周几」输入 → 1-7，支持「5」「周5」「周五」「星期五」「星期5」「周一」等格式；无法识别返回 null。
+function parseDowInput(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return dowOf(s); // 日期 → 那天的星期几
+  const n = Number(s);
+  if (Number.isFinite(n) && n >= 1 && n <= 7) return n; // 纯数字 1-7
+  // 中文星期：周一/周二…周日
+  const cnMap = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
+  const m = s.match(/^(?:周|星期|礼拜)?([一二三四五六日天])$/);
+  if (m) return cnMap[m[1]];
+  // 「周5」「星期5」「礼拜5」等数字后缀
+  const m2 = s.match(/^(?:周|星期|礼拜)?([1-7])$/);
+  if (m2) return Number(m2[1]);
+  return null;
+}
+
 // Date -> YYYY-MM-DD
 function fmtDate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -238,14 +255,9 @@ function resolveDay(cal, dateStr, grade) {
     const set = Number.isFinite(Number(entry.make_up_set)) && entry.make_up_set != null && entry.make_up_set !== '' ? Number(entry.make_up_set) : null;
     // 套号型补课：指定了「用第几套」，按当天实际星期几上对应套号课表，make_up_for 可不填。仅「补课」支持套号。
     if (entry.type === '补课' && set != null) return { action: 'makeup', dow: dowOf(dateStr), makeUpSet: set };
-    // 旧用法：补/调某天（make_up_for = 周几 1-7 或日期），用正式课表补被补那天的课。
+    // 旧用法：补/调某天（make_up_for = 周几 1-7 / 周5 / 周五 / 日期），用正式课表补被补那天的课。
     if (entry.make_up_for) {
-      let dow = null;
-      if (/^\d{4}-\d{2}-\d{2}$/.test(entry.make_up_for)) dow = dowOf(entry.make_up_for);
-      else {
-        const n = Number(entry.make_up_for);
-        if (n >= 1 && n <= 7) dow = n;
-      }
+      const dow = parseDowInput(entry.make_up_for);
       if (dow != null) return { action: entry.type === '调课' ? 'reschedule' : 'makeup', dow, makeUpSet: null };
     }
   }

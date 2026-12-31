@@ -35,6 +35,57 @@ function dayOfWeekOf(dateStr) {
   return d.getDay() === 0 ? 7 : d.getDay();
 }
 
+// 解析「周几」输入 → 1-7，支持「5」「周5」「周五」「星期五」「星期5」「周一」等格式；无法识别返回 null。
+function parseDowInput(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return dayOfWeekOf(s); // 日期 → 那天的星期几
+  const n = Number(s);
+  if (Number.isFinite(n) && n >= 1 && n <= 7) return n; // 纯数字 1-7
+  const cnMap = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 日: 7, 天: 7 };
+  const m = s.match(/^(?:周|星期|礼拜)?([一二三四五六日天])$/);
+  if (m) return cnMap[m[1]];
+  const m2 = s.match(/^(?:周|星期|礼拜)?([1-7])$/);
+  if (m2) return Number(m2[1]);
+  return null;
+}
+
+// 校历结构：date -> { all: entry|null, byGrade: Map<grade, entry> }
+function loadCalendar() {
+  const cal = new Map();
+  for (const c of db.prepare('SELECT * FROM school_calendar').all()) {
+    if (!cal.has(c.date)) cal.set(c.date, { all: null, byGrade: new Map() });
+    const day = cal.get(c.date);
+    if (c.grade) day.byGrade.set(c.grade, c);
+    else day.all = c;
+  }
+  return cal;
+}
+
+// 某日期对某年级（grade 可空=全校）「实际该上星期几的课」。
+// 与 stats.js 的 resolveDay 同源，但这里只关心调课/补课对「星期几」的映射：
+//   - 调课：上 make_up_for 指向那天的课（如周日调上周五的课 → 显示周五的课表）。
+//   - 补课：同理补 make_up_for 那天的课。
+//   - 放假/停课：返回 null（当天不上课）。
+// 返回 { dow } 或 null；dow 为该日实际应展示的星期几。
+function calendarDow(cal, dateStr, grade) {
+  const day = cal.get(dateStr);
+  const entry = (day && grade && day.byGrade.get(grade)) || (day && day.all);
+  if (!entry || entry.type === '上课') return { dow: dayOfWeekOf(dateStr) };
+  if (entry.type === '放假' || entry.type === '停课') return null;
+  if (entry.type === '补课' || entry.type === '调课') {
+    // 套号型补课（make_up_set 非空）：按当天实际星期几上对应套号课表，make_up_for 可不填。
+    if (entry.type === '补课' && entry.make_up_set != null && entry.make_up_set !== '') {
+      return { dow: dayOfWeekOf(dateStr) };
+    }
+    if (entry.make_up_for) {
+      const dow = parseDowInput(entry.make_up_for);
+      if (dow != null) return { dow };
+    }
+  }
+  return null; // 补课/调课但未填映射 → 视为不上课
+}
+
 // ===== 学期起始（周期标记「第几周」用）=====
 function defaultSemesterStart() {
   const now = new Date();
@@ -129,11 +180,30 @@ function lookupLessons(dateStr) {
     SELECT s.*, c.name AS class_name, c.grade AS grade, t.name AS teacher_name
     FROM schedules s
     JOIN classes c ON c.id = s.class_id
-    JOIN teachers t ON t.id = s.teacher_id
-    WHERE s.effective_to IS NULL`;
+    JOIN teachers t ON t.id = s.teacher_id`;
   const order = ' ORDER BY s.day_of_week, s.period_no, s.class_id';
-  if (valid) return db.prepare(`${base} AND s.day_of_week = ?${order}`).all(dayOfWeekOf(String(dateStr)));
-  return db.prepare(`${base}${order}`).all();
+  if (valid) {
+    // 按校历解析「该日实际该上星期几的课」——调课日显示被调那天的课表，而非当天星期几的课表。
+    // 每个班级用自己的年级解析校历（分年级调课/补课），回退全校校历。
+    const cal = loadCalendar();
+    const date = String(dateStr);
+    // 查全部版本（含区间调课的临时版本，effective_to 非空），按「该日生效」过滤。
+    const rows = db.prepare(`${base}${order}`).all();
+    const byBiz = new Map(); // 业务键（班级|星期|节次）-> 该日生效版本中 effective_from 最大者
+    for (const r of rows) {
+      const d = calendarDow(cal, date, r.grade || null);
+      if (d == null || d.dow !== r.day_of_week) continue;
+      // 该日是否生效：[effective_from, effective_to)
+      if (r.effective_from && r.effective_from > date) continue;
+      if (r.effective_to && r.effective_to <= date) continue;
+      const key = `${r.class_id}|${r.day_of_week}|${r.period_no}`;
+      const prev = byBiz.get(key);
+      if (!prev || (r.effective_from ?? '') > (prev.effective_from ?? '')) byBiz.set(key, r);
+    }
+    return [...byBiz.values()].sort((a, b) => (a.period_no - b.period_no) || (a.class_id - b.class_id));
+  }
+  // 无日期时：只取当前最新版本（effective_to IS NULL），用于全量展示
+  return db.prepare(`${base} WHERE s.effective_to IS NULL${order}`).all();
 }
 
 // ===== 分类路由 =====

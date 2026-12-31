@@ -571,7 +571,7 @@ export default function Schedules() {
       else if (mode === 'range') { payloadA.from_date = fromDate; payloadA.to_date = toDate; payloadB.from_date = fromDate; payloadB.to_date = toDate; }
       await api.post('/schedules/adjust', payloadA);
       await api.post('/schedules/adjust', payloadB);
-      toast.success(mode === 'long' ? '调课成功（长期）' : '调课成功（临时）');
+      toast.success(`${mode === 'long' ? '调课成功（长期）' : '调课成功（临时）'}。请到「统计中心」重新生成该区间的上课记录，课务联动与计酬才会更新`);
       setSwapDraft(null);
       loadSchedules();
     } catch (e) { toast.error(errMsg(e)); setSwapDraft(null); }
@@ -584,7 +584,7 @@ export default function Schedules() {
         schedule_id: scheduleId, change_type: '代课', from_teacher_id: null, to_teacher_id: teacherId,
         from_date: fromDate || null, to_date: toDate || null, reason: '代课',
       });
-      toast.success(toDate ? `代课成功（至 ${toDate}，之后自动换回）` : fromDate ? `代课成功（${fromDate} 起）` : '代课成功');
+      toast.success(`${toDate ? `代课成功（至 ${toDate}，之后自动换回）` : fromDate ? `代课成功（${fromDate} 起）` : '代课成功'}。请到「统计中心」重新生成该区间的上课记录，课务联动与计酬才会更新`);
       loadSchedules();
     } catch (e) { toast.error(errMsg(e)); }
   };
@@ -599,7 +599,7 @@ export default function Schedules() {
       const r = await api.post('/schedules/swap-periods', {
         grade: spGrade, day_a: Number(spDay), period_a: Number(spA), day_b: Number(spDayB), period_b: Number(spB), reason: '整节对调',
       });
-      toast.success(`已互换 ${r.data.data.swapped} 条课`);
+      toast.success(`已互换 ${r.data.data.swapped} 条课。请到「统计中心」重新生成该区间的上课记录，课务联动与计酬才会更新`);
       setSwapPeriods(false);
       loadSchedules();
     } catch (e) { toast.error(errMsg(e)); }
@@ -617,7 +617,7 @@ export default function Schedules() {
     if (!(await toast.confirm('确定停课？', { danger: true }))) return;
     try {
       await api.post('/schedules/adjust', { schedule_id: scheduleId, change_type: '停课', reason: '停课' });
-      toast.success('停课成功');
+      toast.success('停课成功。请到「统计中心」重新生成该区间的上课记录，课务联动与计酬才会更新');
       loadSchedules();
     } catch (e) { toast.error(errMsg(e)); }
   };
