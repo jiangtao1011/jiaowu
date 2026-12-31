@@ -74,6 +74,9 @@ export default function Applications() {
   const [chargeReview, setChargeReview] = useState(null); // { app, fee, teacherPay }
   const [chargeFee, setChargeFee] = useState('');
   const [chargeTeacherPay, setChargeTeacherPay] = useState('');
+  // 修改已通过申报弹窗：{ app } 记录 + 可改字段
+  const [editApp, setEditApp] = useState(null); // { app, date, fee, teacherPay, students }
+  const [editSaving, setEditSaving] = useState(false);
   // 附件预览弹窗
   const [attPreview, setAttPreview] = useState(null); // { filename, url }
   // 课程填报批量导入
@@ -681,6 +684,41 @@ export default function Applications() {
   const withdrawApp = async (id) => {
     if (!(await toast.confirm('确定撤回该已通过的申报？其已生成的上课记录（计酬）将一并删除。', { danger: true }))) return;
     try { await api.patch(`/applications/applications/${id}/withdraw`); toast.success('已撤回'); openApps(openTask); } catch (e) { toast.error(errMsg(e)); }
+  };
+
+  // 打开「修改已通过申报」弹窗：预填当前值
+  const openEditApp = (app) => {
+    let students = [];
+    try { students = Array.isArray(app.form_data?.students) ? app.form_data.students : []; } catch { students = []; }
+    setEditApp({
+      app,
+      date: app.date || '',
+      fee: app.charge_amount != null ? String(app.charge_amount) : '',
+      teacherPay: app.teacher_pay != null ? String(app.teacher_pay) : '',
+      students: students.join('、'),
+    });
+  };
+  const setEditField = (k, v) => setEditApp((e) => ({ ...e, [k]: v }));
+
+  const submitEditApp = async () => {
+    const { app, date, fee, teacherPay, students } = editApp;
+    if (!date) return toast.error('请填写上课日期');
+    const payload = { date };
+    if (app.is_charge) {
+      if (fee === '' || Number.isNaN(Number(fee)) || Number(fee) < 0) return toast.error('请填写学生缴费金额');
+      if (teacherPay === '' || Number.isNaN(Number(teacherPay)) || Number(teacherPay) < 0) return toast.error('请填写老师课酬金额');
+      payload.charge_amount = Number(fee);
+      payload.teacher_pay = Number(teacherPay);
+      payload.students = students.split(/[、,，\n]/).map((s) => s.trim()).filter(Boolean);
+    }
+    setEditSaving(true);
+    try {
+      await api.patch(`/applications/applications/${app.id}/edit`, payload);
+      toast.success('已修改并同步计酬记录');
+      setEditApp(null);
+      openApps(openTask);
+    } catch (e) { toast.error(errMsg(e)); }
+    finally { setEditSaving(false); }
   };
 
   const deleteApp = async (id) => {
@@ -1782,6 +1820,56 @@ export default function Applications() {
         </div>
       )}
 
+      {/* 修改已通过申报弹窗 */}
+      {editApp && (
+        <div className="modal-overlay" style={{ zIndex: 60 }} onClick={() => setEditApp(null)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>修改已通过申报</h3>
+              <button className="btn ghost sm" onClick={() => setEditApp(null)}>关闭</button>
+            </div>
+            <div className="charge-review-meta" style={{ marginTop: 0 }}>
+              <div className="charge-review-row"><span className="cr-label">教师</span><span>{editApp.app.teacher_name || '-'}</span></div>
+              <div className="charge-review-row"><span className="cr-label">类型</span><span>{openTask?.period_type || '-'}</span></div>
+              <div className="charge-review-row"><span className="cr-label">当前日期</span><span>{editApp.app.date || '-'}</span></div>
+              {editApp.app.is_charge && (
+                <>
+                  <div className="charge-review-row"><span className="cr-label">当前缴费</span><span>{editApp.app.charge_amount ?? '-'} 元</span></div>
+                  <div className="charge-review-row"><span className="cr-label">当前课酬</span><span>{editApp.app.teacher_pay ?? '-'} 元</span></div>
+                </>
+              )}
+            </div>
+            <p className="muted" style={{ marginTop: 8 }}>改后同步更新已生成的计酬记录</p>
+            <div className="form-grid">
+              <div className="form-row">
+                <label>上课日期 *</label>
+                <input type="date" value={editApp.date} onChange={(e) => setEditField('date', e.target.value)} />
+              </div>
+              {editApp.app.is_charge && (
+                <>
+                  <div className="form-row">
+                    <label>学生缴费总额（元）*</label>
+                    <input type="number" min="0" step="1" value={editApp.fee} onChange={(e) => setEditField('fee', e.target.value)} />
+                  </div>
+                  <div className="form-row">
+                    <label>老师课酬（元）*</label>
+                    <input type="number" min="0" step="1" value={editApp.teacherPay} onChange={(e) => setEditField('teacherPay', e.target.value)} />
+                  </div>
+                  <div className="form-row" style={{ gridColumn: '1 / -1' }}>
+                    <label>学生名单（顿号/逗号分隔）</label>
+                    <textarea rows={2} value={editApp.students} onChange={(e) => setEditField('students', e.target.value)} placeholder="张三、李四" />
+                  </div>
+                </>
+              )}
+            </div>
+            <div className="toolbar" style={{ justifyContent: 'flex-end', marginTop: 16, marginBottom: 0 }}>
+              <button className="btn" onClick={() => setEditApp(null)}>取消</button>
+              <button className="btn primary" onClick={submitEditApp} disabled={editSaving}>{editSaving ? '保存中…' : '保存修改'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 附件预览弹层 */}
       {attPreview && (
         <div className="modal-overlay" onClick={() => { URL.revokeObjectURL(attPreview.url); setAttPreview(null); }}>
@@ -1995,7 +2083,10 @@ export default function Applications() {
                       </>
                     )}
                     {isAdmin && a.status === 'approved' && (
-                      <button className="btn sm danger" onClick={() => withdrawApp(a.id)}>撤回</button>
+                      <>
+                        <button className="btn sm" onClick={() => openEditApp(a)}>修改</button>
+                        <button className="btn sm danger" onClick={() => withdrawApp(a.id)}>撤回</button>
+                      </>
                     )}
                     {isAdmin && a.status !== 'approved' && (
                       <button className="btn sm danger" onClick={() => deleteApp(a.id)}>删除</button>

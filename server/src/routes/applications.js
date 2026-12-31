@@ -1803,6 +1803,77 @@ router.get('/attachments/:attId/download', authRequired, (req, res) => {
 });
 
 // 审核课程申报：通过后生成 lesson_instances（source='course'），按课程计酬配置进统计中心。
+// 按 pay_mode 为一条已通过的课程申报生成 lesson_instances（计酬记录）。
+// a 需含：pay_mode/period_type/is_charge/date/teacher_id/subject/class_id/period_no/course_name/unit_count/period_count/task_subject/task_grade/id。
+// opts.payType：折算档位（审核时可覆盖；edit 时默认 = a.period_type）。
+// opts.teacherPay：收费课的老师课酬金额。
+// 返回生成的记录数；失败抛出 Error。
+function applyCoursePayroll(a, { payType, teacherPay }) {
+  if (!a.date) throw new Error('该申报缺少上课日期，无法计酬');
+  const charging = !!a.is_charge;
+  const count = clampCourseCount(a.period_type, Number(a.period_count) || 1);
+  let created = 0;
+
+  if (a.pay_mode === '正课折算') {
+    const classId = a.class_id ? Number(a.class_id) : null;
+    if (!classId) throw new Error('该正课折算申报缺少班级，无法计酬');
+    const pno = a.period_no != null ? Number(a.period_no) : 0;
+    const insert = db.prepare(`
+      INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note)
+      VALUES (?,?,?,?,?, '正课', '常规', 'course', ?, ?)`);
+    for (let i = 0; i < count; i++) {
+      insert.run(classId, a.teacher_id, a.subject ?? null, a.date, pno + i, a.id, a.course_name ?? null);
+    }
+    created = count;
+  } else if (a.pay_mode === '按次计酬') {
+    let classId = a.task_grade ? virtualClassIdForGrade(a.task_grade) : null;
+    if (!classId) classId = universalVirtualClassId();
+    if (!classId) throw new Error('缺少计酬挂靠的虚班，请联系管理员初始化');
+    const unit = Number(a.unit_count) > 0 ? Number(a.unit_count) : 1;
+    if (charging) {
+      db.prepare(`
+        INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count, manual_pay)
+        VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1, ?)`)
+        .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, Number(teacherPay));
+    } else {
+      db.prepare(`
+        INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
+        VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, ?)`)
+        .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, unit);
+    }
+    created = 1;
+  } else {
+    let classId = a.task_grade ? virtualClassIdForGrade(a.task_grade) : null;
+    if (!classId) classId = universalVirtualClassId();
+    if (!classId) throw new Error('缺少计酬挂靠的虚班，请联系管理员初始化');
+    if (charging) {
+      db.prepare(`
+        INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count, manual_pay)
+        VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1, ?)`)
+        .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, Number(teacherPay));
+      created = 1;
+    } else {
+      const isHalf = a.period_type === '竞赛' || a.period_type === '培优';
+      if (isHalf) {
+        db.prepare(`
+          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
+          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, ?)`)
+          .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, count);
+        created = 1;
+      } else {
+        const insert = db.prepare(`
+          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
+          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1)`);
+        for (let i = 0; i < count; i++) {
+          insert.run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null);
+        }
+        created = count;
+      }
+    }
+  }
+  return created;
+}
+
 router.patch('/applications/:id/review', authRequired, roleRequired(...REVIEW_ROLES), (req, res) => {
   const id = Number(req.params.id);
   const a = db.prepare(`
@@ -1837,84 +1908,78 @@ router.patch('/applications/:id/review', authRequired, roleRequired(...REVIEW_RO
   // 审核通过：生成上课记录计酬
   let created = 0;
   if (approved) {
-    if (!a.date) {
-      return res.status(400).json({ ok: false, error: '该申报缺少上课日期，无法计酬' });
-    }
-    const count = clampCourseCount(a.period_type, Number(a.period_count) || 1);
-
-    // 正课折算：挂填报的具体班级，period_type='正课'，命中 computePay 兜底（学科+班额系数）
-    if (a.pay_mode === '正课折算') {
-      const classId = a.class_id ? Number(a.class_id) : null;
-      if (!classId) {
-        return res.status(400).json({ ok: false, error: '该正课折算申报缺少班级，无法计酬' });
-      }
-      const pno = a.period_no != null ? Number(a.period_no) : 0; // 心理课填节次则落到第 N 节，否则 0（无节次）
-      const insert = db.prepare(`
-        INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note)
-        VALUES (?,?,?,?,?, '正课', '常规', 'course', ?, ?)`);
-      for (let i = 0; i < count; i++) {
-        insert.run(classId, a.teacher_id, a.subject ?? null, a.date, pno + i, a.id, a.course_name ?? null);
-      }
-      created = count;
-    } else if (a.pay_mode === '按次计酬') {
-      // 一对一等按次计酬：次数 = 时长 ÷ 一次时长（提交时已算好存 applications.unit_count），插 1 行带 unit_count。
-      let classId = a.task_grade ? virtualClassIdForGrade(a.task_grade) : null;
-      if (!classId) classId = universalVirtualClassId();
-      if (!classId) {
-        return res.status(400).json({ ok: false, error: '缺少计酬挂靠的虚班，请联系管理员初始化' });
-      }
-      const unit = Number(a.unit_count) > 0 ? Number(a.unit_count) : 1;
-      if (charging) {
-        // 收费私人定制（一对一/一对二/一对多）：老师课酬 = 审核人工录入金额（manual_pay 覆盖单价×节数）
-        db.prepare(`
-          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count, manual_pay)
-          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1, ?)`)
-          .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, Number(teacher_pay));
-      } else {
-        db.prepare(`
-          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
-          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, ?)`)
-          .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, unit);
-      }
-      created = 1;
-    } else {
-      // 固定折算：收费课插 1 行带 manual_pay（不计折算）；不收费课按课时数生成整数条记录（每条 unit_count=1）。
-      let classId = a.task_grade ? virtualClassIdForGrade(a.task_grade) : null;
-      if (!classId) classId = universalVirtualClassId();
-      if (!classId) {
-        return res.status(400).json({ ok: false, error: '缺少计酬挂靠的虚班，请联系管理员初始化' });
-      }
-      if (charging) {
-        db.prepare(`
-          INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count, manual_pay)
-          VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1, ?)`)
-          .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, Number(teacher_pay));
-        created = 1;
-      } else {
-        // 竞赛/培优：课时数可为 0.5 步进，单条 unit_count=课时数（computePay 折算系数 × 课时数）；
-        // 其它固定折算（监考等）：按整数课时循环生成，每条 unit_count=1。
-        const isHalf = a.period_type === '竞赛' || a.period_type === '培优';
-        if (isHalf) {
-          db.prepare(`
-            INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
-            VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, ?)`)
-            .run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null, count);
-          created = 1;
-        } else {
-          const insert = db.prepare(`
-            INSERT INTO lesson_instances (class_id, teacher_id, subject, date, period_no, period_type, term, source, source_id, note, unit_count)
-            VALUES (?,?,?,?,0,?, '常规', 'course', ?, ?, 1)`);
-          for (let i = 0; i < count; i++) {
-            insert.run(classId, a.teacher_id, a.task_subject ?? null, a.date, payType, a.id, a.course_name ?? null);
-          }
-          created = count;
-        }
-      }
+    try {
+      created = applyCoursePayroll(a, { payType, teacherPay: teacher_pay });
+    } catch (e) {
+      return res.status(400).json({ ok: false, error: e.message });
     }
   }
 
   logAudit(req.user.id, 'review_application', `applications:${id}`, `审核课程申报 ${status}${created ? `，生成上课记录 ${created} 条` : ''}`);
   return res.json({ ok: true, data: { id, status, created_instances: created } });
+});
+
+// 修改已通过的课程申报：可改上课日期、收费金额（学生缴费/老师课酬）、学生名单。
+// 改后删除旧计酬记录，按新字段重建（保证统计/财务与申报一致）。
+router.patch('/applications/:id/edit', authRequired, roleRequired(...DIRECTOR_ROLES), (req, res) => {
+  const id = Number(req.params.id);
+  const a = db.prepare(`
+    SELECT a.*, t.period_type, t.pay_mode, t.subject AS task_subject, t.grade AS task_grade
+    FROM applications a JOIN application_tasks t ON t.id = a.task_id
+    WHERE a.id = ?`).get(id);
+  if (!a) return res.status(404).json({ ok: false, error: '申报记录不存在' });
+  if (a.status !== 'approved') return res.status(400).json({ ok: false, error: '仅已通过的记录可修改' });
+
+  const { date, charge_amount, teacher_pay, students } = req.body || {};
+  const charging = !!a.is_charge;
+
+  // 上课日期：可选，改了才更新
+  const nextDate = date !== undefined ? String(date).trim() : a.date;
+  if (!nextDate || !/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+    return res.status(400).json({ ok: false, error: '请提供有效的上课日期' });
+  }
+
+  // 收费金额：收费课可改，非收费课忽略
+  let nextFee = a.charge_amount, nextPay = a.teacher_pay;
+  if (charging && (charge_amount !== undefined || teacher_pay !== undefined)) {
+    const fee = charge_amount !== undefined ? Number(charge_amount) : a.charge_amount;
+    const tpay = teacher_pay !== undefined ? Number(teacher_pay) : a.teacher_pay;
+    if (!Number.isFinite(fee) || fee < 0) return res.status(400).json({ ok: false, error: '请填写学生缴费金额' });
+    if (!Number.isFinite(tpay) || tpay < 0) return res.status(400).json({ ok: false, error: '请填写老师课酬金额' });
+    nextFee = fee; nextPay = tpay;
+  }
+
+  // 学生名单：收费课可改（存 form_data.students）
+  let nextFormData = a.form_data;
+  if (students !== undefined) {
+    const list = Array.isArray(students) ? students.map((s) => String(s).trim()).filter(Boolean) : [];
+    let fd = {};
+    try { fd = typeof a.form_data === 'string' ? JSON.parse(a.form_data) : (a.form_data || {}); } catch { fd = {}; }
+    fd.students = list;
+    nextFormData = JSON.stringify(fd);
+  }
+
+  // 事务：删旧计酬 → 更新申报 → 重建计酬
+  const applyWithNew = { ...a, date: nextDate, charge_amount: nextFee, teacher_pay: nextPay, form_data: nextFormData };
+  db.exec('BEGIN');
+  try {
+    const removed = db.prepare('DELETE FROM lesson_instances WHERE source = ? AND source_id = ?').run('course', id);
+    db.prepare('UPDATE applications SET date = ?, charge_amount = ?, teacher_pay = ?, form_data = ? WHERE id = ?')
+      .run(nextDate, charging ? nextFee : null, charging ? nextPay : null, nextFormData, id);
+    let created = 0;
+    try {
+      created = applyCoursePayroll(applyWithNew, { payType: a.period_type, teacherPay: nextPay });
+    } catch (e) {
+      db.exec('ROLLBACK');
+      return res.status(400).json({ ok: false, error: e.message });
+    }
+    db.exec('COMMIT');
+    logAudit(req.user.id, 'edit_application', `applications:${id}`, `修改已通过课程申报（删 ${removed.changes} 条计酬记录，重建 ${created} 条）`);
+    return res.json({ ok: true, data: { id, removed_instances: removed.changes, created_instances: created } });
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
 });
 
 // 撤回已通过的课程申报：状态置 withdrawn，联动删除已生成上课记录
